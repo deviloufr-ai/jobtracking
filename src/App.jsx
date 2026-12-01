@@ -841,8 +841,10 @@ export default function App() {
   const filtered = useMemo(() => {
     const list = jobs.filter(j => {
       if (filters.search) {
-        const q = filters.search.toLowerCase()
-        if (!j.company.toLowerCase().includes(q) && !j.position.toLowerCase().includes(q)) return false
+        // Every word must match somewhere ("product paris" = position + location).
+        const hay = [j.company, j.position, j.location, j.notes, j.source, j.url,
+          ...(j.contacts || []).flatMap(c => [c.name, c.email])].filter(Boolean).join(' ').toLowerCase()
+        if (!filters.search.toLowerCase().split(/\s+/).every(w => hay.includes(w))) return false
       }
       const statusEntries = Object.entries(filters.statuses || {})
       const included = statusEntries.filter(([,v]) => v === 'include').map(([k]) => k)

@@ -835,7 +835,7 @@ export const en = {
 
   // Filters
   filtersSearch: {
-    placeholder: 'Company or position...',
+    placeholder: 'Company, position, location, contact...',
     reset: 'Reset filters',
     result: 'application',
     results: 'applications',

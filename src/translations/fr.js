@@ -1130,7 +1130,7 @@ export const fr = {
 
   // Filters
   filtersSearch: {
-    placeholder: 'Entreprise ou poste...',
+    placeholder: 'Entreprise, poste, lieu, contact...',
     reset: 'Réinitialiser',
     result: 'candidature',
     results: 'candidatures',
