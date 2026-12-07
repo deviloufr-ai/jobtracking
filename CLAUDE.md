@@ -201,7 +201,7 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
 - **Synced fields** — `autoApply`, `addedVia`, `createdAt` ride `jobs.extras` (`EXTRA_FIELDS`, no migration).
 - **Request** — the app fetches the JD, tailors a CV if `cvSaved` is missing, renders it to a PDF
   (`cvPdf.js` `cvPdfBlob`, also saved to disk), and sends CV data-URL + letter + salary
-  (`profile.salaryExpectation`, else `compensation`) to the add-on. No JD → `blocked/no_jd`.
+  (`profile.salaryExpectation`, raised to the job's `compensation` when that is higher in the same currency and period; no expectation → none sent) to the add-on. No JD → `blocked/no_jd`.
 - **Result** — `status` `submitted` | `blocked` | `failed` (+ `reason`). `submitted` → job `sent`, history note
   "Candidature envoyée automatiquement". **`afterSubmit: true`** = the send button was clicked but no confirmation
   was seen: still marked `sent` ("…(non confirmée)") and counted in the daily cap. Anything else leaves the job `todo`.
