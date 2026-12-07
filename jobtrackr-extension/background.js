@@ -108,7 +108,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!jobId) { sendResponse({ accepted: false, reason: 'invalid' }); return false }
     ;(async () => {
       const { autoApplyResults } = await browser.storage.local.get('autoApplyResults')
-      if (applyRunning.has(jobId) || autoApplyResults?.[jobId]) return sendResponse({ accepted: false, reason: 'duplicate' })
+      if (applyRunning.has(jobId) || globalThis.JTAgent.pruneExpired(autoApplyResults)[jobId]) return sendResponse({ accepted: false, reason: 'duplicate' })
       applyRunning.add(jobId)
       sendResponse({ accepted: true })
       try { await runAutoApply(msg.request) }
