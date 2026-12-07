@@ -3,8 +3,9 @@ import { useCVs } from './useCVs'
 import { getAiProvider, getProviderKey } from '../services/apiKey'
 import {
   getAutoApplyEnabledAt, isStaleClaim, applyResultPatch, nextAutoApplyJob, classifyApplyResult,
-  tryAcquireApplyLock, releaseApplyLock,
+  tryAcquireApplyLock, releaseApplyLock, addonSupportsAutoApply, alreadyAppliedPatches,
 } from '../services/autoApply'
+import { parseExtVersion } from '../constants/extension'
 import {
   fetchJobDescription, generateCVForJob, loadBaseCvId, loadTemplate, loadBatchLang, loadSkillsMode,
 } from '../services/cvGeneration'
@@ -13,9 +14,11 @@ import { cvPdfBlob, blobToDataUrl } from '../services/cvPdf'
 import { deliverFile } from '../services/fileSave'
 import { loadLocalProfile } from '../services/profileSync'
 
-// Own Claude key only — the per-device toggle can outlive a removed key.
+// Own Claude key only — the per-device toggle can outlive a removed key. And a Chrome add-on
+// >= 1.8.0 (version from content.js's data-jobtrackr-ext): an old/Firefox one never answers.
 const canRun = () => !!getAutoApplyEnabledAt()
   && getAiProvider() === 'anthropic' && !!getProviderKey('anthropic')
+  && addonSupportsAutoApply(parseExtVersion(document.documentElement.getAttribute('data-jobtrackr-ext')), navigator.userAgent)
 
 // The sync device id key (read by migration.js); created here if this device never set it.
 function deviceId() {
@@ -101,7 +104,9 @@ export function useAutoApply({ jobs, updateJob, pushNotif, extensionInstalled })
     }
     if (inFlightRef.current) return
 
-    const job = nextAutoApplyJob(jobs, { enabledAt: getAutoApplyEnabledAt(), now })
+    const enabledAt = getAutoApplyEnabledAt()
+    for (const { id, patch } of alreadyAppliedPatches(jobs, { enabledAt, now })) updateRef.current(id, patch)
+    const job = nextAutoApplyJob(jobs, { enabledAt, now })
     if (!job) return
     if (!tryAcquireApplyLock(job.id, now)) return // another tab on this device has a job out
     const autoApply = { status: 'running', deviceId: deviceId(), startedAt: now.toISOString() }

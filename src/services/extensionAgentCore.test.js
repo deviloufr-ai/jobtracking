@@ -114,6 +114,34 @@ describe('JTAgent agent-loop helpers', () => {
     expect(looksLikeSubmit(null)).toBe(false)
   })
 
+  it('countsAsSubmit: submit tool always; a send-like click only after a fill', () => {
+    const { countsAsSubmit } = globalThis.JTAgent
+    expect(countsAsSubmit({ viaSubmitTool: true, looksLikeSend: false, filledCount: 0 })).toBe(true)
+    expect(countsAsSubmit({ viaSubmitTool: false, looksLikeSend: true, filledCount: 0 })).toBe(false) // opener "Postuler"
+    expect(countsAsSubmit({ viaSubmitTool: false, looksLikeSend: true, filledCount: 2 })).toBe(true)
+    expect(countsAsSubmit({ viaSubmitTool: false, looksLikeSend: false, filledCount: 5 })).toBe(false)
+  })
+
+  it('newTabAction: ignore blank, close once filled, else follow', () => {
+    const { newTabAction } = globalThis.JTAgent
+    expect(newTabAction('about:blank', 0)).toBe('ignore')
+    expect(newTabAction('', 3)).toBe('ignore')
+    expect(newTabAction('https://ats.example/apply', 0)).toBe('follow')
+    expect(newTabAction('https://site.example/privacy', 1)).toBe('close')
+  })
+
+  it('isAppSender: app origin, top frame only', () => {
+    const { isAppSender } = globalThis.JTAgent
+    const base = 'https://www.smartjobtracker.com'
+    expect(isAppSender({ frameId: 0, tab: { url: 'https://www.smartjobtracker.com/?add=1' } }, base)).toBe(true)
+    expect(isAppSender({ frameId: 3, tab: { url: 'https://www.smartjobtracker.com/' } }, base)).toBe(false)
+    expect(isAppSender({ frameId: 0, tab: { url: 'https://www.smartjobtracker.com.evil.io/' } }, base)).toBe(false)
+    expect(isAppSender({ frameId: 0, tab: { url: 'https://evil.io/www.smartjobtracker.com' } }, base)).toBe(false)
+    expect(isAppSender({ frameId: 0 }, base)).toBe(false)
+    expect(isAppSender(null, base)).toBe(false)
+    expect(isAppSender({ frameId: 0, tab: { url: 'http://localhost:5173/x' } }, 'http://localhost:5173')).toBe(true)
+  })
+
   it('parseToolUse: first tool_use block', () => {
     expect(parseToolUse({ content: [{ type: 'text' }, { type: 'tool_use', name: 'click', input: { id: '0:3' } }] }))
       .toEqual({ name: 'click', input: { id: '0:3' } })

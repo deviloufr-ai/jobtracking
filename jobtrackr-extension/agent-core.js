@@ -99,6 +99,29 @@
   const SUBMIT_LABEL_RE = /submit|send|envoyer|soumettre|postuler|apply|candidat/i
   const looksLikeSubmit = (el) => el?.role === 'button' && SUBMIT_LABEL_RE.test(el.label || '')
 
+  // A send-like click only counts as "the application went out" once the agent has filled
+  // something: the posting's opener button ("Postuler", "Easy Apply") also reads like a send.
+  // The `submit` tool always counts. Either way the click still gets the countdown.
+  const countsAsSubmit = ({ viaSubmitTool, looksLikeSend, filledCount }) =>
+    !!viaSubmitTool || (!!looksLikeSend && filledCount > 0)
+
+  // Tools that put candidate data into the form.
+  const FILL_TOOLS = ['type', 'select', 'check', 'upload_cv']
+
+  // A tab opened from the agent tab: 'ignore' (about:blank / no url yet), 'close' (the form is
+  // half-filled — e.g. a privacy-policy link in a consent label: never navigate away), or 'follow'.
+  function newTabAction(url, filledCount) {
+    if (!url || url === 'about:blank') return 'ignore'
+    return filledCount > 0 ? 'close' : 'follow'
+  }
+
+  // Only the app's own top frame may drive auto-apply (content.js runs on every page).
+  function isAppSender(sender, appBase) {
+    try {
+      return sender?.frameId === 0 && !!sender.tab?.url && new URL(sender.tab.url).origin === new URL(appBase).origin
+    } catch { return false }
+  }
+
   function parseToolUse(response) {
     const b = (response?.content || []).find(c => c.type === 'tool_use')
     return b ? { id: b.id, name: b.name, input: b.input || {} } : null
@@ -159,6 +182,6 @@
 
   root.JTAgent = {
     upsertResult, ackResult, pendingResults, pruneExpired, RESULT_TTL_MS, serializeSnapshot,
-    AGENT_TOOLS, pickSalary, isStuck, looksLikeSubmit, parseToolUse, buildAgentSystem, buildAgentMessages,
+    AGENT_TOOLS, pickSalary, isStuck, looksLikeSubmit, countsAsSubmit, FILL_TOOLS, newTabAction, isAppSender, parseToolUse, buildAgentSystem, buildAgentMessages,
   }
 })(globalThis)

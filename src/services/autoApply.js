@@ -1,6 +1,7 @@
 // Pure eligibility / result rules for the auto-apply agent (no I/O).
 import { localDateISO } from '../utils/localDate'
 import { distinctiveCompanyToken, textMatchesCompany } from '../utils/companyMatch'
+import { compareVersions } from '../constants/extension'
 
 export const AUTO_APPLY_DAILY_CAP = 10
 export const AUTO_APPLY_STALE_MS = 15 * 60 * 1000
@@ -51,6 +52,19 @@ export function applyResultPatch(job, result, now) {
     history: [...(job.history || []), { date, status: 'sent', note }],
     autoApply,
   }
+}
+
+// First add-on build with the agent (Chrome only: Firefox lacks chrome.debugger). An older or
+// Firefox add-on never runs the job, so the app must not even tailor/download a CV for it.
+export const AUTO_APPLY_MIN_ADDON = '1.8.0'
+export const addonSupportsAutoApply = (version, userAgent) =>
+  !!version && compareVersions(version, AUTO_APPLY_MIN_ADDON) >= 0 && !/firefox/i.test(userAgent || '')
+
+// Eligible except for a recent application to the same company: marked blocked once, so it
+// shows and is not re-evaluated (spec §1). No status change, no history entry.
+export function alreadyAppliedPatches(jobs, { enabledAt, now }) {
+  return jobs.filter(j => autoApplyEligibility(j, { enabledAt, jobs, now }).reason === 'already_applied')
+    .map(j => ({ id: j.id, patch: { autoApply: { status: 'blocked', reason: 'already_applied', finishedAt: now.toISOString() } } }))
 }
 
 const ENABLED_KEY = 'jobtrackr_auto_apply_enabled_at'

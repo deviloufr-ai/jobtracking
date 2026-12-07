@@ -2155,8 +2155,12 @@ window.addEventListener('jobtrackr-batch-request', async (e) => {
   }
 })
 
-// ── Auto-apply bridge: app window events <-> background. Top frame only. ──
-if (window === window.top) {
+// ── Auto-apply bridge: app window events <-> background. App origin, top frame only ──
+// (content.js runs on every page; the background also checks the sender).
+if (window === window.top) browser.runtime.sendMessage({ type: 'GET_APP_URL' }).then((r) => {
+  let appOrigin
+  try { appOrigin = new URL(r?.appUrl).origin } catch { return }
+  if (location.origin !== appOrigin) return
   const jtParse = (d) => { try { return JSON.parse(d) } catch { return null } }
   const jtEmit = (name, obj) => window.dispatchEvent(new CustomEvent(name, { detail: JSON.stringify(obj) }))
 
@@ -2188,7 +2192,7 @@ if (window === window.top) {
     else if (msg.type === 'APPLY_PROGRESS') jtEmit('jobtrackr-apply-progress', msg.progress)
     return false
   })
-}
+}).catch(() => {})
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SECTION 7b : Agent — page snapshot + non-CDP actions for the auto-apply loop.

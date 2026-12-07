@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import {
   autoApplyEligibility, countSubmittedToday, isStaleClaim, applyResultPatch,
   nextAutoApplyJob, acceptsApplyResult, classifyApplyResult, tryAcquireApplyLock, releaseApplyLock,
-  AUTO_APPLY_DAILY_CAP,
+  AUTO_APPLY_DAILY_CAP, addonSupportsAutoApply, alreadyAppliedPatches,
 } from './autoApply'
 
 const now = new Date('2026-12-07T12:00:00')
@@ -154,5 +154,30 @@ describe('apply lock', () => {
   it('expires after the stale window', () => {
     expect(tryAcquireApplyLock('a', daysAgo(1))).toBe(true)
     expect(tryAcquireApplyLock('b', now)).toBe(true)
+  })
+})
+
+describe('addonSupportsAutoApply', () => {
+  const chrome = 'Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0 Safari/537.36'
+  it('needs a Chrome add-on >= 1.8.0', () => {
+    expect(addonSupportsAutoApply('1.8.0', chrome)).toBe(true)
+    expect(addonSupportsAutoApply('1.10.0', chrome)).toBe(true)
+    expect(addonSupportsAutoApply('1.7.1', chrome)).toBe(false)
+    expect(addonSupportsAutoApply(null, chrome)).toBe(false) // unknown version
+    expect(addonSupportsAutoApply('1.8.0', 'Mozilla/5.0 (X11; Linux) Gecko/20100101 Firefox/133.0')).toBe(false)
+  })
+})
+
+describe('alreadyAppliedPatches', () => {
+  it('blocks an otherwise eligible job whose company was applied to recently', () => {
+    const jobs = [job(), job({ id: 'prev', status: 'sent', sentAt: daysAgo(10).toISOString(), autoApply: undefined }), job({ id: 'other', company: 'Globex' })]
+    expect(alreadyAppliedPatches(jobs, { enabledAt, now })).toEqual([
+      { id: 'j1', patch: { autoApply: { status: 'blocked', reason: 'already_applied', finishedAt: now.toISOString() } } },
+    ])
+  })
+  it('leaves jobs ineligible for other reasons alone', () => {
+    const prev = job({ id: 'prev', status: 'sent', sentAt: daysAgo(10).toISOString() })
+    expect(alreadyAppliedPatches([job({ addedVia: 'gmail' }), prev], { enabledAt, now })).toEqual([])
+    expect(alreadyAppliedPatches([job({ autoApply: { status: 'blocked' } }), prev], { enabledAt, now })).toEqual([])
   })
 })

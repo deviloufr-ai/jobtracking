@@ -189,12 +189,16 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
 ```
 
 - **Gate** — per-device toggle `jobtrackr_auto_apply_enabled_at` (`autoApply.js`, ISO timestamp of when it was
-  switched on) AND the user's OWN Claude key (`getAiProvider() === 'anthropic'` + key). The toggle can outlive a
-  removed key, so `useAutoApply` re-checks both every run. Shared trial / Gemini / OpenAI never run it.
+  switched on) AND the user's OWN Claude key (`getAiProvider() === 'anthropic'` + key) AND a Chrome add-on
+  >= 1.8.0 (`addonSupportsAutoApply`: `data-jobtrackr-ext` version, not Firefox — an old/Firefox add-on never
+  answers, so no CV is tailored for it). The toggle can outlive a removed key, so `useAutoApply` re-checks all
+  three every run. Shared trial / Gemini / OpenAI never run it.
 - **Eligibility** (`autoApplyEligibility`, pure): `addedVia` is `manual` or `link` (never extension/import/Gmail),
   created after the toggle (`createdAt`), has a `url`, status `todo`, no `autoApply` yet, < 10 sends today
   (`AUTO_APPLY_DAILY_CAP`, local day), and no non-`todo` job of the same company (`distinctiveCompanyToken`) in the
-  last 90 days. One job at a time, newest first.
+  last 90 days. One job at a time, newest first. A job failing ONLY the 90-day company rule is written
+  `autoApply: {status:'blocked', reason:'already_applied'}` (`alreadyAppliedPatches`; no status/history change) so
+  it shows and is not re-evaluated.
 - **Claim** — `job.autoApply = {status:'running', deviceId, startedAt}`. A running claim older than 15 min is
   failed as `stale` (a late `submitted` still overrides it). A per-device localStorage lock
   (`jobtrackr_auto_apply_lock`) stops two tabs handing out jobs at once.
@@ -205,18 +209,28 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
 - **Result** — `status` `submitted` | `blocked` | `failed` (+ `reason`). `submitted` → job `sent`, history note
   "Candidature envoyée automatiquement". **`afterSubmit: true`** = the send button was clicked but no confirmation
   was seen: still marked `sent` ("…(non confirmée)") and counted in the daily cap. Anything else leaves the job `todo`.
+- **Sender check** — content.js runs on every page, so its apply bridge is installed only when `location.origin`
+  is the app's (`GET_APP_URL`), and the background answers `AUTO_APPLY` / `GET_APPLY_RESULTS` /
+  `ACK_APPLY_RESULT` only for `sender.frameId === 0` on the app origin (`isAppSender`, origin compare, not prefix);
+  else `forbidden` / no results / no-op.
 - **Window events** (content.js bridge): `jobtrackr-apply-request`, `-progress`, `-result`, `-ack`,
   `-results-request` (app asks the add-on to replay stored results once jobs have loaded). The add-on persists
   each result first and deletes it **only on ack**; unacked results expire after 7 days. The app dedupes
   replays (`classifyApplyResult`: wait / apply / ack).
 - **Agent loop** (`background.js` + `agent-core.js`): snapshot all frames -> Claude picks ONE tool -> executed with
-  trusted CDP input (`chrome.debugger`). Limits: 40 steps, 6 min total (tab load included), "stuck" after the same
-  action 3x. Before a send-like click there is a 10 s on-page countdown, and send clicks are guarded
-  (`looksLikeSubmit`). Tab closed / new tab are handled and reported as failures.
+  trusted CDP input (`chrome.debugger`, focus emulation on). Limits: 40 steps, 6 min total (tab load included;
+  every CDP / attach / countdown script call is time-bounded, past the deadline → `failed: timeout`), "stuck" after
+  the same action 3x. Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.
+- **What counts as sent** (`countsAsSubmit`) — the `submit` tool, or a send-like click made after at least one
+  successful type/select/check/upload_cv. The posting's opener ("Postuler", "Easy Apply") still gets the countdown
+  but never sets `afterSubmit`.
+- **New tabs** (`newTabAction`) — `about:blank`/no url → ignored; before any fill → closed and followed in the
+  agent tab (target=_blank "Postuler"); after a fill → closed only (privacy links in consent labels). Tab closed →
+  `failed: tab_closed`.
 - **Rules** — salary: use the expectation if known (convert to the form's period); a REQUIRED salary with none
   known → `blocked(missing_info)`. Consent: tick required consents only; leave marketing / talent-pool boxes unticked.
 - **Chrome only** — `manifest.chrome.json` (v1.8.0) adds `debugger`, `notifications`, `webNavigation`. On Firefox
-  the add-on answers `unsupported` and the job fails with that reason. `extension.js` is NOT bumped (no signed build).
+  the app does not even start (version gate above); a stray request still gets `unsupported`. `extension.js` is NOT bumped (no signed build).
 - **Status: not yet validated in a real Chrome** — unit tests only; test on a throwaway posting before relying on it.
 
 ### AI cost gate
