@@ -24,5 +24,29 @@
     return Object.values(pruneExpired(store, now))
   }
 
-  root.JTAgent = { upsertResult, ackResult, pendingResults, pruneExpired, RESULT_TTL_MS }
+  const SNAPSHOT_MAX_ELEMENTS = 150
+  const SNAPSHOT_MAX_TEXT = 3000
+
+  // Page snapshot (AGENT_SNAPSHOT replies, one per frame) -> the prompt text.
+  // Elements are addressed `[<frameId>:<n>]`; the cap is shared across frames.
+  function serializeSnapshot(frames) {
+    const lines = []
+    let left = SNAPSHOT_MAX_ELEMENTS
+    for (const f of frames || []) {
+      lines.push(`--- frame ${f.frameId} ${f.url || ''}`)
+      for (const e of (f.elements || []).slice(0, Math.max(left, 0))) {
+        let line = `[${f.frameId}:${e.n}] ${e.role} ${JSON.stringify(e.label || '')} type=${e.type || ''}`
+        if (e.required) line += ' required'
+        if (e.value) line += ` value=${JSON.stringify(String(e.value))}`
+        if (e.options?.length) line += ` options=${JSON.stringify(e.options)}`
+        lines.push(line)
+        left--
+      }
+      const text = (f.text || '').slice(0, SNAPSHOT_MAX_TEXT)
+      if (text) lines.push('text:', text)
+    }
+    return lines.join('\n')
+  }
+
+  root.JTAgent = { upsertResult, ackResult, pendingResults, pruneExpired, RESULT_TTL_MS, serializeSnapshot }
 })(globalThis)

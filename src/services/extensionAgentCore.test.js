@@ -34,3 +34,31 @@ describe('JTAgent result store', () => {
     expect(Object.keys(upsertResult(s, { jobId: 'n' }, now))).toEqual(['n'])
   })
 })
+
+describe('JTAgent serializeSnapshot', () => {
+  const { serializeSnapshot } = globalThis.JTAgent
+  const els = (k) => Array.from({ length: k }, (_, n) => ({ n, role: 'textbox', label: `Field ${n}`, type: 'text' }))
+
+  it('caps elements at 150 total, formats ids, truncates text to 3000 per frame', () => {
+    const out = serializeSnapshot([
+      { frameId: 0, url: 'https://a.test/', elements: els(100), text: 'x'.repeat(5000) },
+      { frameId: 7, url: 'https://b.test/', elements: els(100), text: 'y' },
+    ])
+    const lines = out.split('\n')
+    expect(lines.filter(l => /^\[\d+:\d+\] /.test(l))).toHaveLength(150)
+    expect(lines).toContain('[0:3] textbox "Field 3" type=text')
+    expect(lines).toContain('[7:49] textbox "Field 49" type=text')
+    expect(out).not.toContain('[7:50]')
+    expect(out).toContain('x'.repeat(3000))
+    expect(out).not.toContain('x'.repeat(3001))
+  })
+
+  it('prints required, value and options only when present', () => {
+    const out = serializeSnapshot([{ frameId: 2, url: 'u', text: '', elements: [
+      { n: 0, role: 'select', label: 'Pays', type: 'select', required: true, value: 'France', options: ['France', 'Japon'] },
+      { n: 1, role: 'password', label: 'Mot de passe', type: 'password' },
+    ] }])
+    expect(out).toContain('[2:0] select "Pays" type=select required value="France" options=["France","Japon"]')
+    expect(out).toContain('[2:1] password "Mot de passe" type=password')
+  })
+})
