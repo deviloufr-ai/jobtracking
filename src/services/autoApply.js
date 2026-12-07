@@ -6,9 +6,12 @@ export const AUTO_APPLY_DAILY_CAP = 10
 export const AUTO_APPLY_STALE_MS = 15 * 60 * 1000
 const ALREADY_APPLIED_DAYS = 90
 
+// The application went out: confirmed, or the send button was clicked (afterSubmit).
+const wentOut = (r) => r?.status === 'submitted' || r?.afterSubmit === true
+
 export function countSubmittedToday(jobs, now) {
   const today = localDateISO(now)
-  return jobs.filter(j => j.autoApply?.status === 'submitted' && j.autoApply.finishedAt
+  return jobs.filter(j => wentOut(j.autoApply) && j.autoApply.finishedAt
     && localDateISO(new Date(j.autoApply.finishedAt)) === today).length
 }
 
@@ -69,7 +72,7 @@ export function nextAutoApplyJob(jobs, { enabledAt, now }) {
 // Replays of an already-recorded result are ignored.
 export function acceptsApplyResult(autoApply, result) {
   if (autoApply?.status === 'running') return true
-  return result?.status === 'submitted' && autoApply?.status === 'failed' && autoApply.reason === 'stale'
+  return wentOut(result) && autoApply?.status === 'failed' && autoApply.reason === 'stale'
 }
 
 // What to do with a result from the add-on: 'wait' (job not loaded yet — do NOT

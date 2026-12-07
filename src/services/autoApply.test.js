@@ -56,6 +56,11 @@ describe('countSubmittedToday', () => {
     const jobs = [...submitted(2, now), ...submitted(3, daysAgo(1)), { id: 'b', autoApply: { status: 'blocked', finishedAt: now.toISOString() } }]
     expect(countSubmittedToday(jobs, now)).toBe(2)
   })
+  it('counts afterSubmit sends (unconfirmed) today', () => {
+    const jobs = [...submitted(1, now), { id: 'u', autoApply: { status: 'failed', reason: 'max_steps', afterSubmit: true, finishedAt: now.toISOString() } },
+      { id: 'y', autoApply: { status: 'failed', afterSubmit: true, finishedAt: daysAgo(1).toISOString() } }]
+    expect(countSubmittedToday(jobs, now)).toBe(2)
+  })
 })
 
 describe('isStaleClaim', () => {
@@ -115,6 +120,8 @@ describe('acceptsApplyResult', () => {
   it('lets a late submission override a stale failure', () => {
     expect(acceptsApplyResult({ status: 'failed', reason: 'stale' }, { status: 'submitted' })).toBe(true)
     expect(acceptsApplyResult({ status: 'failed', reason: 'stale' }, { status: 'failed' })).toBe(false)
+    expect(acceptsApplyResult({ status: 'failed', reason: 'stale' }, { status: 'failed', reason: 'timeout', afterSubmit: true })).toBe(true)
+    expect(acceptsApplyResult({ status: 'failed', reason: 'timeout', afterSubmit: true }, { status: 'failed', afterSubmit: true })).toBe(false)
   })
 })
 
