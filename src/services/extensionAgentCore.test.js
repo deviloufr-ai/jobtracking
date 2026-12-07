@@ -53,6 +53,18 @@ describe('JTAgent serializeSnapshot', () => {
     expect(out).not.toContain('x'.repeat(3001))
   })
 
+  it('ranks the cap across frames: an iframe form beats frame 0 links', () => {
+    const links = Array.from({ length: 150 }, (_, n) => ({ n, role: 'link', label: `Nav ${n}`, type: 'a' }))
+    const out = serializeSnapshot([
+      { frameId: 0, url: 'https://co.test/', elements: links, text: '' },
+      { frameId: 7, url: 'https://boards.greenhouse.io/embed', elements: els(5), text: '' },
+    ])
+    for (let n = 0; n < 5; n++) expect(out).toContain(`[7:${n}] textbox "Field ${n}" type=text`)
+    expect(out.split('\n').filter(l => /^\[\d+:\d+\] /.test(l))).toHaveLength(150)
+    expect(out).toContain('[0:144] link')
+    expect(out).not.toContain('[0:145] link')
+  })
+
   it('prints required, value and options only when present', () => {
     const out = serializeSnapshot([{ frameId: 2, url: 'u', text: '', elements: [
       { n: 0, role: 'select', label: 'Pays', type: 'select', required: true, value: 'France', options: ['France', 'Japon'] },

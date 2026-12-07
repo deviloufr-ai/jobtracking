@@ -2254,13 +2254,22 @@ function jtAgentOptions(el, role) {
   return []
 }
 
+// Our own UI (score pill, scan panel) lives in open shadow roots under #jt-* hosts;
+// closest() stops at the shadow boundary, so walk up through every host.
+function jtInOwnUi(el) {
+  for (let node = el; node; node = node.getRootNode().host) {
+    if (node.closest?.('[id^="jt-"]')) return true
+  }
+  return false
+}
+
 function jtAgentSnapshot() {
   for (const el of jtAgentEls) el.removeAttribute('data-jt-n')
   jtAgentEls = []
   const elements = []
   for (const el of collectCandidates(true, JT_AGENT_SEL, document)) {
     if (el.ownerDocument !== document) continue  // a same-origin iframe answers for itself
-    if (el.closest?.('[id^="jt-"]')) continue    // our own UI
+    if (jtInOwnUi(el)) continue
     if (JT_CAPTCHA_RE.test((el.name || '') + ' ' + (el.id || ''))) continue
     const role = jtAgentRole(el)
     if (!role || el.disabled || el.getAttribute('aria-disabled') === 'true' || !jtAgentVisible(el)) continue
@@ -2276,10 +2285,6 @@ function jtAgentSnapshot() {
       rect: jtAgentRectOf(el),
     })
   }
-  // Form controls first, then buttons, then links: the serializer keeps only 150
-  // elements, and a mega-menu of links must not push the form out.
-  const rank = (e) => (e.role === 'link' ? 2 : e.role === 'button' ? 1 : 0)
-  elements.sort((a, b) => rank(a) - rank(b))
   const text = (document.body?.innerText || '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim().slice(0, 3000)
   return { url: location.href, elements, text }
 }

@@ -28,19 +28,23 @@
   const SNAPSHOT_MAX_TEXT = 3000
 
   // Page snapshot (AGENT_SNAPSHOT replies, one per frame) -> the prompt text.
-  // Elements are addressed `[<frameId>:<n>]`; the cap is shared across frames.
+  // Elements are addressed `[<frameId>:<n>]`. The 150 cap is ranked across ALL frames
+  // (form controls, then buttons, then links) so frame 0's nav can't crowd out an
+  // embedded iframe form; kept elements print grouped by frame in their own order.
+  const roleRank = (e) => (e.role === 'link' ? 2 : e.role === 'button' ? 1 : 0)
   function serializeSnapshot(frames) {
     const lines = []
-    let left = SNAPSHOT_MAX_ELEMENTS
+    const all = (frames || []).flatMap(f => f.elements || [])
+    const kept = new Set(all.map((e, i) => [e, i]).sort((a, b) => roleRank(a[0]) - roleRank(b[0]) || a[1] - b[1])
+      .slice(0, SNAPSHOT_MAX_ELEMENTS).map(([e]) => e))
     for (const f of frames || []) {
       lines.push(`--- frame ${f.frameId} ${f.url || ''}`)
-      for (const e of (f.elements || []).slice(0, Math.max(left, 0))) {
+      for (const e of (f.elements || []).filter(e => kept.has(e))) {
         let line = `[${f.frameId}:${e.n}] ${e.role} ${JSON.stringify(e.label || '')} type=${e.type || ''}`
         if (e.required) line += ' required'
         if (e.value) line += ` value=${JSON.stringify(String(e.value))}`
         if (e.options?.length) line += ` options=${JSON.stringify(e.options)}`
         lines.push(line)
-        left--
       }
       const text = (f.text || '').slice(0, SNAPSHOT_MAX_TEXT)
       if (text) lines.push('text:', text)
