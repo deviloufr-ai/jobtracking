@@ -1,0 +1,49 @@
+// Pure eligibility / result rules for the auto-apply agent (no I/O).
+import { localDateISO } from '../utils/localDate'
+import { distinctiveCompanyToken, textMatchesCompany } from '../utils/companyMatch'
+
+export const AUTO_APPLY_DAILY_CAP = 10
+export const AUTO_APPLY_STALE_MS = 15 * 60 * 1000
+const ALREADY_APPLIED_DAYS = 90
+
+export function countSubmittedToday(jobs, now) {
+  const today = localDateISO(now)
+  return jobs.filter(j => j.autoApply?.status === 'submitted' && j.autoApply.finishedAt
+    && localDateISO(new Date(j.autoApply.finishedAt)) === today).length
+}
+
+export function isStaleClaim(autoApply, now) {
+  return autoApply?.status === 'running' && now - new Date(autoApply.startedAt) > AUTO_APPLY_STALE_MS
+}
+
+function appliedRecently(job, other, now) {
+  if (other.id === job.id || !other.status || other.status === 'todo') return false
+  const age = (now - new Date(other.sentAt || other.date)) / 86400000
+  if (!(age <= ALREADY_APPLIED_DAYS)) return false
+  return textMatchesCompany(other.company, distinctiveCompanyToken(job.company))
+}
+
+export function autoApplyEligibility(job, { enabledAt, jobs, now }) {
+  if (!enabledAt) return { ok: false, reason: 'disabled' }
+  if (job.addedVia !== 'manual' && job.addedVia !== 'link') return { ok: false, reason: 'source' }
+  const created = new Date(job.createdAt || job.updated_at || job.date)
+  if (!(created >= new Date(enabledAt))) return { ok: false, reason: 'old' }
+  if (!job.url) return { ok: false, reason: 'no_url' }
+  if (job.status !== 'todo') return { ok: false, reason: 'status' }
+  if (job.autoApply) return { ok: false, reason: 'done' }
+  if (countSubmittedToday(jobs, now) >= AUTO_APPLY_DAILY_CAP) return { ok: false, reason: 'cap' }
+  if (jobs.some(o => appliedRecently(job, o, now))) return { ok: false, reason: 'already_applied' }
+  return { ok: true }
+}
+
+export function applyResultPatch(job, result, now) {
+  const autoApply = { ...job.autoApply, ...result, finishedAt: now.toISOString() }
+  if (result.status !== 'submitted') return { autoApply }
+  const date = localDateISO(now)
+  return {
+    status: 'sent',
+    sentAt: date,
+    history: [...(job.history || []), { date, status: 'sent', note: 'Candidature envoyée automatiquement' }],
+    autoApply,
+  }
+}

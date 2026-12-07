@@ -1,0 +1,83 @@
+import { describe, it, expect } from 'vitest'
+import {
+  autoApplyEligibility, countSubmittedToday, isStaleClaim, applyResultPatch,
+  AUTO_APPLY_DAILY_CAP,
+} from './autoApply'
+
+const now = new Date('2026-12-07T12:00:00')
+const enabledAt = '2026-12-01T00:00:00'
+const daysAgo = n => new Date(now.getTime() - n * 86400000)
+const job = (o = {}) => ({
+  id: 'j1', company: 'Acme', addedVia: 'manual', url: 'https://x', status: 'todo',
+  createdAt: '2026-12-05T10:00:00', history: [], ...o,
+})
+const submitted = (n, at) => Array.from({ length: n }, (_, i) => ({
+  id: `s${i}`, company: `Co${i}`, status: 'sent',
+  autoApply: { status: 'submitted', finishedAt: at.toISOString() },
+}))
+const check = (j, jobs = [], ea = enabledAt) => autoApplyEligibility(j, { enabledAt: ea, jobs, now })
+
+describe('autoApplyEligibility', () => {
+  it('accepts an eligible job', () => expect(check(job())).toEqual({ ok: true }))
+  it('rejects each ineligible case', () => {
+    expect(check(job(), [], null).reason).toBe('disabled')
+    expect(check(job({ addedVia: undefined })).reason).toBe('source')
+    expect(check(job({ createdAt: '2026-11-20T00:00:00' })).reason).toBe('old')
+    expect(check(job({ url: '' })).reason).toBe('no_url')
+    expect(check(job({ status: 'sent' })).reason).toBe('status')
+    expect(check(job({ autoApply: { status: 'blocked' } })).reason).toBe('done')
+  })
+  it('falls back to updated_at then date for age', () => {
+    expect(check(job({ createdAt: undefined, updated_at: '2026-11-01T00:00:00Z' })).reason).toBe('old')
+    expect(check(job({ createdAt: undefined, date: '2026-11-01' })).reason).toBe('old')
+  })
+  it('caps at 10 submissions today only', () => {
+    expect(check(job(), submitted(AUTO_APPLY_DAILY_CAP, now)).reason).toBe('cap')
+    expect(check(job(), submitted(10, daysAgo(1))).ok).toBe(true)
+  })
+  it('blocks the same company applied within 90 days', () => {
+    const other = d => [{ id: 'o', company: 'Doctolib SAS', status: 'sent', date: localISO(daysAgo(d)) }]
+    const j = job({ company: 'Doctolib' })
+    expect(check(j, other(30)).reason).toBe('already_applied')
+    expect(check(j, other(120)).ok).toBe(true)
+  })
+  it('ignores todo leads and itself for already_applied', () => {
+    const j = job({ company: 'Doctolib' })
+    expect(check(j, [{ id: 'o', company: 'Doctolib', status: 'todo', date: '2026-12-01' }]).ok).toBe(true)
+    expect(check(j, [{ ...j, status: 'sent', date: '2026-12-01' }]).ok).toBe(true)
+  })
+})
+
+const localISO = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+describe('countSubmittedToday', () => {
+  it('counts only submitted today', () => {
+    const jobs = [...submitted(2, now), ...submitted(3, daysAgo(1)), { id: 'b', autoApply: { status: 'blocked', finishedAt: now.toISOString() } }]
+    expect(countSubmittedToday(jobs, now)).toBe(2)
+  })
+})
+
+describe('isStaleClaim', () => {
+  it('is stale after 15 minutes running', () => {
+    expect(isStaleClaim({ status: 'running', startedAt: new Date(now - 16 * 60000).toISOString() }, now)).toBe(true)
+    expect(isStaleClaim({ status: 'running', startedAt: new Date(now - 5 * 60000).toISOString() }, now)).toBe(false)
+    expect(isStaleClaim({ status: 'submitted', startedAt: new Date(now - 60 * 60000).toISOString() }, now)).toBe(false)
+  })
+})
+
+describe('applyResultPatch', () => {
+  it('marks submitted jobs as sent with a history entry', () => {
+    const p = applyResultPatch(job({ history: [{ date: '2026-12-01', status: 'todo', note: 'n' }] }), { status: 'submitted' }, now)
+    expect(p.status).toBe('sent')
+    expect(p.sentAt).toBe('2026-12-07')
+    expect(p.history).toHaveLength(2)
+    expect(p.history.at(-1)).toEqual({ date: '2026-12-07', status: 'sent', note: 'Candidature envoyée automatiquement' })
+    expect(p.autoApply.status).toBe('submitted')
+  })
+  it('only records autoApply for other outcomes', () => {
+    const p = applyResultPatch(job(), { status: 'blocked', reason: 'closed' }, now)
+    expect(p).not.toHaveProperty('status')
+    expect(p).not.toHaveProperty('history')
+    expect(p.autoApply.reason).toBe('closed')
+  })
+})
