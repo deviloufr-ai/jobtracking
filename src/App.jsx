@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, Fragment } from 'react'
 import { useJobs, getStatusLabel, historyEntryKey, isActiveInterview } from './hooks/useJobs'
 import { useExtensionImport } from './hooks/useExtensionImport'
 import { useExtensionDetect } from './hooks/useExtensionDetect'
+import { useAutoApply } from './hooks/useAutoApply'
 import { useExtensionUpdate } from './hooks/useExtensionUpdate'
 import { EXTENSION_XPI_PATH } from './constants/extension'
 import { localDateISO } from './utils/localDate'
@@ -757,6 +758,7 @@ export default function App() {
     showToast(msg, duration)
   }, reprocessJobs, settings, loading)
   useExtensionImport(addJobWithNotif, showToast, findDuplicateInList, updateJob)
+  useAutoApply({ jobs, updateJob: updateJobWithNotif, pushNotif, extensionInstalled })
 
   // Re-evaluate jobs when archive settings change
   useEffect(() => {
@@ -867,7 +869,7 @@ export default function App() {
 
   const handleSave = (form) => {
     if (modal === 'add') {
-      addJobWithNotif(form)
+      addJobWithNotif({ ...form, addedVia: 'manual' })
       showToast('Candidature ajoutée !')
     } else {
       updateJob(modal.id, form)
@@ -1911,7 +1913,7 @@ export default function App() {
       {linkedInImport && (
         <LinkedInImport
           initialUrl={linkedInImport.url}
-          onImport={(job) => { addJobWithNotif(job); showToast(t('linkedinImport.added') || `${job.company} ajouté !`); setActiveTab('tracker') }}
+          onImport={(job) => { addJobWithNotif({ ...job, addedVia: 'link' }); showToast(t('linkedinImport.added') || `${job.company} ajouté !`); setActiveTab('tracker') }}
           onClose={() => setLinkedInImport(null)}
           existingJobs={jobs}
           t={t}

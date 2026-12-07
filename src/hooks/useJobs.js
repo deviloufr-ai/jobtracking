@@ -1898,6 +1898,7 @@ export function useJobs() {
       ...data,
       status,
       id: crypto.randomUUID(),
+      createdAt: data.createdAt || new Date().toISOString(),
       updated_at: new Date().toISOString(),
       sentAt: ['sent','reviewing','waiting'].includes(status) ? (data.date || localDateISO()) : undefined,
       positionLinks: positionLinks || [],

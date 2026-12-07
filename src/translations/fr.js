@@ -870,6 +870,10 @@ export const fr = {
     aiExperience: 'Expérience IA / Projets récents',
     motivation: 'Motivation / Pitch par défaut',
     keyAchievements: 'Réalisations clés',
+    salaryTitle: 'Prétentions salariales',
+    salarySubtitle: "Utilisées par la candidature automatique quand un formulaire les demande.",
+    salaryYear: 'par an',
+    salaryMonth: 'par mois',
     toolsTitle: '🧰 Mes outils',
     toolsSubtitle: 'Vos outils et technologies, réutilisés à chaque génération de CV. Ajoutez-les depuis vos candidatures ou votre CV.',
     toolsPlaceholder: 'Ajouter un outil (ex : Figma, SQL, Jira)…',
@@ -913,6 +917,9 @@ export const fr = {
 
   // Settings - API Tab
   settingsAPI: {
+    autoApplyTitle: 'Candidature automatique',
+    autoApplyLabel: 'Candidater automatiquement (Chrome + add-on)',
+    autoApplyNeedsKey: 'Nécessite Claude comme fournisseur IA avec votre propre clé API.',
     subtitle: 'Utilisez votre propre clé API Claude pour éviter les limites de débit',
     privateKeyInfo: 'Votre clé API reste privée et stockée localement',
     neverSentToServer: 'Elle n\'est jamais envoyée aux serveurs de SmartJobTracker',

@@ -57,7 +57,7 @@ vi.mock('../hooks/useJobs', () => ({
   deletedHistoryKeysFor: () => h.deadKeys,
 }))
 
-import { syncManager } from './syncManager'
+import { syncManager, buildExtras } from './syncManager'
 
 const mut = (id, recordId, extra = {}) => ({
   id, table: 'jobs', type: 'update', record: { id: recordId }, status: 'pending', timestamp: Date.now(), ...extra,
@@ -257,5 +257,12 @@ describe('syncManager.writeJobHistory', () => {
     await expect(syncManager.writeJobHistory('user-1', 'job-1', [e1])).rejects.toMatchObject({ code: '23503' })
     expect(syncManager.historyUpsertSupported).toBeUndefined()
     expect(ops()).toEqual(['upsert'])
+  })
+})
+
+describe('buildExtras — auto-apply fields', () => {
+  it('carries autoApply, addedVia and createdAt', () => {
+    const extras = buildExtras({ id: 'j', autoApply: { status: 'queued' }, addedVia: 'manual', createdAt: '2026-12-07T10:00:00Z' })
+    expect(extras).toEqual({ autoApply: { status: 'queued' }, addedVia: 'manual', createdAt: '2026-12-07T10:00:00Z' })
   })
 })

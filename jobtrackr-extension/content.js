@@ -626,8 +626,10 @@ function jtActiveModalRoot() {
   return best
 }
 
-function collectCandidates(deep) {
-  const SEL = 'textarea, select, input, [contenteditable="true"], [contenteditable=""]'
+const JT_FIELD_SEL = 'textarea, select, input, [contenteditable="true"], [contenteditable=""]'
+// `sel` / `root` let the auto-apply agent reuse this traversal for buttons/links and
+// the whole document (not just the open modal).
+function collectCandidates(deep, SEL = JT_FIELD_SEL, root = null) {
   const out = []
   const seen = new Set()
 
@@ -644,7 +646,7 @@ function collectCandidates(deep) {
     }
   }
 
-  const scanRoot = jtActiveModalRoot() || document
+  const scanRoot = root || jtActiveModalRoot() || document
   pushFrom(scanRoot)
   try {
     for (const iframe of scanRoot.querySelectorAll('iframe')) {
@@ -668,6 +670,8 @@ function resolveGroupLabel(els) {
   return first.name || null
 }
 
+const JT_CAPTCHA_RE = /recaptcha|h-captcha|hcaptcha|cf-turnstile|g-recaptcha/i
+
 function detectFormFields(opts = {}) {
   const deep = !!opts.deep
   const candidates = collectCandidates(deep)
@@ -683,7 +687,7 @@ function detectFormFields(opts = {}) {
     // Turnstile). Textareas skip the size/visibility filter below, so exclude
     // these by name/id — filling them is pointless and pollutes the AI batch.
     const nm = (el.name || '') + ' ' + (el.id || '')
-    if (/recaptcha|h-captcha|hcaptcha|cf-turnstile|g-recaptcha/i.test(nm)) continue
+    if (JT_CAPTCHA_RE.test(nm)) continue
 
     const tag = el.tagName.toLowerCase()
     const isTextarea = tag === 'textarea'
@@ -2149,6 +2153,199 @@ window.addEventListener('jobtrackr-batch-request', async (e) => {
   } catch (err) {
     window.dispatchEvent(new CustomEvent('jobtrackr-batch-response', { detail: JSON.stringify({ batchKey, jobs: [], error: err.message }) }))
   }
+})
+
+// ── Auto-apply bridge: app window events <-> background. App origin, top frame only ──
+// (content.js runs on every page; the background also checks the sender).
+if (window === window.top) browser.runtime.sendMessage({ type: 'GET_APP_URL' }).then((r) => {
+  let appOrigin
+  try { appOrigin = new URL(r?.appUrl).origin } catch { return }
+  if (location.origin !== appOrigin) return
+  const jtParse = (d) => { try { return JSON.parse(d) } catch { return null } }
+  const jtEmit = (name, obj) => window.dispatchEvent(new CustomEvent(name, { detail: JSON.stringify(obj) }))
+
+  window.addEventListener('jobtrackr-apply-request', async (e) => {
+    const request = jtParse(e.detail)
+    if (!request?.jobId) return
+    try {
+      const res = await browser.runtime.sendMessage({ type: 'AUTO_APPLY', request })
+      if (!res?.accepted && res?.reason !== 'duplicate') jtEmit('jobtrackr-apply-result', { jobId: request.jobId, status: 'failed', reason: res?.reason || 'unsupported' })
+    } catch {
+      jtEmit('jobtrackr-apply-result', { jobId: request.jobId, status: 'failed', reason: 'unsupported' })
+    }
+  })
+
+  window.addEventListener('jobtrackr-apply-results-request', async () => {
+    try {
+      const res = await browser.runtime.sendMessage({ type: 'GET_APPLY_RESULTS' })
+      for (const r of res?.results || []) jtEmit('jobtrackr-apply-result', r)
+    } catch {}
+  })
+
+  window.addEventListener('jobtrackr-apply-ack', (e) => {
+    const jobId = jtParse(e.detail)?.jobId
+    if (jobId) browser.runtime.sendMessage({ type: 'ACK_APPLY_RESULT', jobId }).catch(() => {})
+  })
+
+  browser.runtime.onMessage.addListener((msg) => {
+    if (msg.type === 'APPLY_RESULT') jtEmit('jobtrackr-apply-result', msg.result)
+    else if (msg.type === 'APPLY_PROGRESS') jtEmit('jobtrackr-apply-progress', msg.progress)
+    return false
+  })
+}).catch(() => {})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SECTION 7b : Agent — page snapshot + non-CDP actions for the auto-apply loop.
+// Every frame (same-origin or not) answers for itself: the background sends with
+// { frameId } and addresses elements as `<frameId>:<n>`. n restarts at 0 on each
+// snapshot and is stamped as data-jt-n; lookups go through jtAgentEls so elements
+// inside shadow roots resolve too. Clicks/typing are CDP (background) via AGENT_RECT.
+// ─────────────────────────────────────────────────────────────────────────────
+const JT_AGENT_SEL = JT_FIELD_SEL + ', button, a[href], [role="button"], [role="link"]'
+let jtAgentEls = []
+
+function jtAgentRole(el) {
+  const tag = el.tagName.toLowerCase()
+  const t = tag === 'input' ? (el.type || 'text').toLowerCase() : ''
+  const aria = el.getAttribute('role')
+  if (t === 'hidden') return null
+  if (tag === 'select') return 'select'
+  if (aria === 'button' || tag === 'button' || ['submit', 'button', 'reset', 'image'].includes(t)) return 'button'
+  if (aria === 'link' || tag === 'a') return 'link'
+  if (['checkbox', 'radio', 'file', 'password'].includes(t)) return t
+  return isComboboxField(el) ? 'combobox' : 'textbox'
+}
+
+// Styled checkboxes/radios are often 0-size or display:none behind their <label>:
+// the label is then what's visible and what a click must hit.
+function jtAgentTarget(el) {
+  const r = el.getBoundingClientRect()
+  return (!r.width || !r.height) && el.labels?.[0] ? el.labels[0] : el
+}
+
+function jtAgentVisible(el) {
+  const t = jtAgentTarget(el)
+  const r = t.getBoundingClientRect()
+  if (!r.width || !r.height) return false  // display:none anywhere above → zero rect
+  const st = getComputedStyle(t)           // visibility inherits, so this covers the chain
+  return st.visibility !== 'hidden' && st.display !== 'none'
+}
+
+function jtAgentRectOf(el) {
+  const r = jtAgentTarget(el).getBoundingClientRect()
+  return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }
+}
+
+function jtAgentLabel(el, role) {
+  const clip = (s) => (s || '').toString().replace(/\s+/g, ' ').trim().slice(0, 120)
+  if (role === 'button' || role === 'link') return clip(el.getAttribute('aria-label') || el.innerText || el.value || el.title)
+  let label = resolveLabel(el) || el.placeholder || el.name || ''
+  if (role === 'radio') { const g = resolveGroupLabel([el]); if (g && g !== label) label = `${g}: ${label}` }
+  return clip(label)
+}
+
+function jtAgentValue(el, role) {
+  if (role === 'password' || role === 'button' || role === 'link') return ''  // never expose a password
+  if (role === 'checkbox' || role === 'radio') return el.checked ? 'checked' : ''
+  if (role === 'file') return [...(el.files || [])].map(f => f.name).join(', ')
+  if (role === 'select') { const o = el.selectedOptions?.[0]; return o && o.value !== '' ? (o.textContent || '').trim() : '' }
+  return readFieldValue(el).slice(0, 200)
+}
+
+function jtAgentOptions(el, role) {
+  if (role === 'select') return [...el.options].filter(o => o.value !== '').map(o => (o.textContent || '').trim()).filter(Boolean).slice(0, 30)
+  if (role === 'combobox') return (getComboboxOptions(el) || []).map(o => o.text).slice(0, 30)
+  return []
+}
+
+// Our own UI (score pill, scan panel) lives in open shadow roots under #jt-* hosts;
+// closest() stops at the shadow boundary, so walk up through every host.
+function jtInOwnUi(el) {
+  for (let node = el; node; node = node.getRootNode().host) {
+    if (node.closest?.('[id^="jt-"]')) return true
+  }
+  return false
+}
+
+function jtAgentSnapshot() {
+  for (const el of jtAgentEls) el.removeAttribute('data-jt-n')
+  jtAgentEls = []
+  const elements = []
+  for (const el of collectCandidates(true, JT_AGENT_SEL, document)) {
+    if (el.ownerDocument !== document) continue  // a same-origin iframe answers for itself
+    if (jtInOwnUi(el)) continue
+    if (JT_CAPTCHA_RE.test((el.name || '') + ' ' + (el.id || ''))) continue
+    const role = jtAgentRole(el)
+    if (!role || el.disabled || el.getAttribute('aria-disabled') === 'true' || !jtAgentVisible(el)) continue
+    const n = jtAgentEls.push(el) - 1
+    el.setAttribute('data-jt-n', String(n))
+    elements.push({
+      n, role,
+      label: jtAgentLabel(el, role),
+      type: el.tagName === 'INPUT' ? (el.type || 'text').toLowerCase() : el.tagName.toLowerCase(),
+      required: !!el.required || el.getAttribute('aria-required') === 'true',
+      value: jtAgentValue(el, role),
+      options: jtAgentOptions(el, role),
+      rect: jtAgentRectOf(el),
+    })
+  }
+  const text = (document.body?.innerText || '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim().slice(0, 3000)
+  return { url: location.href, elements, text }
+}
+
+// Fresh viewport rect (CSS px, local to this frame) after centring the element.
+function jtAgentRect(n) {
+  const el = jtAgentEls[n]
+  if (!el?.isConnected) return null
+  jtAgentTarget(el).scrollIntoView({ block: 'center', behavior: 'instant' })
+  return jtAgentRectOf(el)
+}
+
+async function jtAgentAct({ action, n, value, fileName }) {
+  if (action === 'scroll' && n == null) {
+    window.scrollBy(0, (value === 'up' ? -0.8 : 0.8) * window.innerHeight)
+    return { ok: true }
+  }
+  const el = jtAgentEls[n]
+  if (!el?.isConnected) return { ok: false, error: 'stale element' }
+  if (action === 'scroll') {
+    jtAgentTarget(el).scrollIntoView({ block: 'center', behavior: 'instant' })
+    return { ok: true }
+  }
+  if (action === 'select') {
+    const ok = el.tagName === 'SELECT' ? applySelectValue(el, value) : selectComboboxOption(el, value)
+    return ok ? { ok } : { ok: false, error: 'no matching option' }
+  }
+  if (action === 'check') {
+    const v = value == null ? 'yes' : value
+    applyCheckboxValue(el, v)
+    const ok = el.checked === JT_CHECK_TRUE.includes(v.toString().trim().toLowerCase())
+    return ok ? { ok } : { ok: false, error: 'checkbox did not change' }
+  }
+  if (action === 'upload_cv') {
+    if (el.type !== 'file') return { ok: false, error: 'not a file input' }
+    if (!/^data:/.test(value || '')) return { ok: false, error: 'value must be a data URL' }
+    const blob = await (await fetch(value)).blob()
+    const file = new File([blob], fileName || 'CV.pdf', { type: blob.type || 'application/pdf' })
+    return jtSetFileInput(el, file) ? { ok: true } : { ok: false, error: 'file not accepted' }
+  }
+  return { ok: false, error: `unknown action ${action}` }
+}
+
+browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  try {
+    if (msg.type === 'AGENT_SNAPSHOT') { sendResponse(jtAgentSnapshot()); return true }
+    if (msg.type === 'AGENT_RECT') {
+      const rect = jtAgentRect(msg.n)
+      sendResponse(rect ? { rect } : { error: 'stale element' })
+      return true
+    }
+  } catch (e) { sendResponse({ error: e.message }); return true }
+  if (msg.type === 'AGENT_ACT') {
+    jtAgentAct(msg).then(sendResponse, e => sendResponse({ ok: false, error: e.message }))
+    return true
+  }
+  return false
 })
 
 // ─────────────────────────────────────────────────────────────────────────────

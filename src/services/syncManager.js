@@ -28,6 +28,8 @@ export const EXTRA_FIELDS = [
   // interviewExamples: per-round cached example interviews (Q + model answers),
   // keyed by round ({ screening, technical, … , general }). Rides jobs.extras.
   'interviewExamples',
+  // auto-apply agent: result state, source tag (eligibility) and creation time.
+  'autoApply', 'addedVia', 'createdAt',
   // mindMap: the interview memory map (themes → keywords → stories/questions/cues).
   // A reset writes {} (not null) so the union write actually clears it server-side.
   'mindMap',
@@ -51,7 +53,7 @@ function historySignature(history) {
 
 // Collect the present extra fields off a full job record into a jsonb blob.
 // Returns null when none are set (so we don't overwrite a stored blob with {}).
-function buildExtras(record) {
+export function buildExtras(record) {
   if (!record) return null
   const extras = {}
   for (const f of EXTRA_FIELDS) {

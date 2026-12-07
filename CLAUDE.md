@@ -27,9 +27,9 @@ prose ("v0.7", "v1.0") are documentation artifacts. Do not trust them.
 | AI | Claude Haiku 4.5 (default) via the `/api/claude` proxy, OR a user-chosen Google Gemini / OpenAI-compatible provider (Groq, OpenRouter…). Claude model pinned by `VITE_CLAUDE_MODEL`; provider abstraction in `api/_lib/aiProvider.js` |
 | Local ML | `@xenova/transformers` — in-browser inference |
 | Mobile | Capacitor 8 → Android, `com.smartjobtracker.app` |
-| Extension | Firefox MV2 (`manifest.json`) + Chrome MV3 (`manifest.chrome.json`) in `jobtrackr-extension/` (folder name is legacy, left deliberately). **This in-repo folder is the only source** — the old standalone `Downloads/jobtrackr-extension` copy was merged in on 2026-10-19 and must not be edited. Built zips/.xpi stay out of git (`dist` is ignored) |
+| Extension | Firefox MV2 (`manifest.json`) + Chrome MV3 (`manifest.chrome.json`) in `jobtrackr-extension/` (folder name is legacy, left deliberately). **This in-repo folder is the only source** — the old standalone `Downloads/jobtrackr-extension` copy was merged in on 2026-10-19 and must not be edited. Built zips/.xpi stay out of git (`dist` is ignored). Chrome build also hosts the auto-apply agent (see below) |
 | Analytics | Vercel Analytics (cookieless, `Root.jsx`) + Mixpanel product funnel (`services/analytics.js`) — Mixpanel is **opt-in**: nothing inits/sends until `jobtrackr_analytics_consent === 'granted'` (banner after sign-in, toggle in Settings → Data) |
-| Tests | Vitest + jsdom — 30 test files |
+| Tests | Vitest + jsdom — 34 test files |
 
 ## Architecture
 
@@ -179,6 +179,59 @@ Google OAuth (multi-account, silent refresh via GOOGLE_CLIENT_SECRET)
 
 Recurring failure mode: token freshness across multiple accounts (see commits `9c0f8f8`, `347c45c`).
 Anything that was per-device is now per-account — check that assumption when touching this path.
+
+### Auto-apply agent
+
+Opt-in, **Chrome-only**: the add-on fills and submits the application form of a new candidature.
+
+```
+useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop -> jobtrackr-apply-result -> job.autoApply
+```
+
+- **Gate** — per-device toggle `jobtrackr_auto_apply_enabled_at` (`autoApply.js`, ISO timestamp of when it was
+  switched on) AND the user's OWN Claude key (`getAiProvider() === 'anthropic'` + key) AND a Chrome add-on
+  >= 1.8.0 (`addonSupportsAutoApply`: `data-jobtrackr-ext` version, not Firefox — an old/Firefox add-on never
+  answers, so no CV is tailored for it). The toggle can outlive a removed key, so `useAutoApply` re-checks all
+  three every run. Shared trial / Gemini / OpenAI never run it.
+- **Eligibility** (`autoApplyEligibility`, pure): `addedVia` is `manual` or `link` (never extension/import/Gmail),
+  created after the toggle (`createdAt`), has a `url`, status `todo`, no `autoApply` yet, < 10 sends today
+  (`AUTO_APPLY_DAILY_CAP`, local day), and no non-`todo` job of the same company (`distinctiveCompanyToken`) in the
+  last 90 days. One job at a time, newest first. A job failing ONLY the 90-day company rule is written
+  `autoApply: {status:'blocked', reason:'already_applied'}` (`alreadyAppliedPatches`; no status/history change) so
+  it shows and is not re-evaluated.
+- **Claim** — `job.autoApply = {status:'running', deviceId, startedAt}`. A running claim older than 15 min is
+  failed as `stale` (a late `submitted` still overrides it). A per-device localStorage lock
+  (`jobtrackr_auto_apply_lock`) stops two tabs handing out jobs at once.
+- **Synced fields** — `autoApply`, `addedVia`, `createdAt` ride `jobs.extras` (`EXTRA_FIELDS`, no migration).
+- **Request** — the app fetches the JD, tailors a CV if `cvSaved` is missing, renders it to a PDF
+  (`cvPdf.js` `cvPdfBlob`, also saved to disk), and sends CV data-URL + letter + salary
+  (`profile.salaryExpectation`, raised to the job's `compensation` when that is higher in the same currency and period; no expectation → none sent) to the add-on. No JD → `blocked/no_jd`.
+- **Result** — `status` `submitted` | `blocked` | `failed` (+ `reason`). `submitted` → job `sent`, history note
+  "Candidature envoyée automatiquement". **`afterSubmit: true`** = the send button was clicked but no confirmation
+  was seen: still marked `sent` ("…(non confirmée)") and counted in the daily cap. Anything else leaves the job `todo`.
+- **Sender check** — content.js runs on every page, so its apply bridge is installed only when `location.origin`
+  is the app's (`GET_APP_URL`), and the background answers `AUTO_APPLY` / `GET_APPLY_RESULTS` /
+  `ACK_APPLY_RESULT` only for `sender.frameId === 0` on the app origin (`isAppSender`, origin compare, not prefix);
+  else `forbidden` / no results / no-op.
+- **Window events** (content.js bridge): `jobtrackr-apply-request`, `-progress`, `-result`, `-ack`,
+  `-results-request` (app asks the add-on to replay stored results once jobs have loaded). The add-on persists
+  each result first and deletes it **only on ack**; unacked results expire after 7 days. The app dedupes
+  replays (`classifyApplyResult`: wait / apply / ack).
+- **Agent loop** (`background.js` + `agent-core.js`): snapshot all frames -> Claude picks ONE tool -> executed with
+  trusted CDP input (`chrome.debugger`, focus emulation on). Limits: 40 steps, 6 min total (tab load included;
+  every CDP / attach / countdown script call is time-bounded, past the deadline → `failed: timeout`), "stuck" after
+  the same action 3x. Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.
+- **What counts as sent** (`countsAsSubmit`) — the `submit` tool, or a send-like click made after at least one
+  successful type/select/check/upload_cv. The posting's opener ("Postuler", "Easy Apply") still gets the countdown
+  but never sets `afterSubmit`.
+- **New tabs** (`newTabAction`) — `about:blank`/no url → ignored; before any fill → closed and followed in the
+  agent tab (target=_blank "Postuler"); after a fill → closed only (privacy links in consent labels). Tab closed →
+  `failed: tab_closed`.
+- **Rules** — salary: use the expectation if known (convert to the form's period); a REQUIRED salary with none
+  known → `blocked(missing_info)`. Consent: tick required consents only; leave marketing / talent-pool boxes unticked.
+- **Chrome only** — `manifest.chrome.json` (v1.8.0) adds `debugger`, `notifications`, `webNavigation`. On Firefox
+  the app does not even start (version gate above); a stray request still gets `unsupported`. `extension.js` is NOT bumped (no signed build).
+- **Status: not yet validated in a real Chrome** — unit tests only; test on a throwaway posting before relying on it.
 
 ### AI cost gate
 
