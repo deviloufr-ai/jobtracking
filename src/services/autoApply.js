@@ -69,3 +69,29 @@ export function acceptsApplyResult(autoApply, result) {
   if (autoApply?.status === 'running') return true
   return result?.status === 'submitted' && autoApply?.status === 'failed' && autoApply.reason === 'stale'
 }
+
+// What to do with a result from the add-on: 'wait' (job not loaded yet — do NOT
+// ack, the add-on keeps it and replays it on the next drain), 'apply', or 'ack'
+// (already handled / replay — just let the add-on drop it). `handled` is the
+// session Set of `${jobId}|${status}` already applied (live + drained copy in one tick).
+export function classifyApplyResult(job, result, handled) {
+  if (!job) return 'wait'
+  if (handled.has(`${job.id}|${result.status}`)) return 'ack'
+  return acceptsApplyResult(job.autoApply, result) ? 'apply' : 'ack'
+}
+
+// Per-device lock so two app tabs never hand the same (or a second) job to the add-on.
+const LOCK_KEY = 'jobtrackr_auto_apply_lock'
+export function tryAcquireApplyLock(jobId, now) {
+  try {
+    const lock = JSON.parse(localStorage.getItem(LOCK_KEY) || 'null')
+    if (lock && now - new Date(lock.startedAt) < AUTO_APPLY_STALE_MS) return false
+  } catch { /* corrupt lock: overwrite */ }
+  localStorage.setItem(LOCK_KEY, JSON.stringify({ jobId, startedAt: now.toISOString() }))
+  return true
+}
+export function releaseApplyLock(jobId) {
+  try {
+    if (JSON.parse(localStorage.getItem(LOCK_KEY) || 'null')?.jobId === jobId) localStorage.removeItem(LOCK_KEY)
+  } catch { localStorage.removeItem(LOCK_KEY) }
+}

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useCVs } from './useCVs'
 import { getAiProvider, getProviderKey } from '../services/apiKey'
 import {
-  getAutoApplyEnabledAt, isStaleClaim, applyResultPatch, nextAutoApplyJob, acceptsApplyResult,
+  getAutoApplyEnabledAt, isStaleClaim, applyResultPatch, nextAutoApplyJob, classifyApplyResult,
+  tryAcquireApplyLock, releaseApplyLock,
 } from '../services/autoApply'
 import {
   fetchJobDescription, generateCVForJob, loadBaseCvId, loadTemplate, loadBatchLang, loadSkillsMode,
@@ -40,6 +41,8 @@ export function useAutoApply({ jobs, updateJob, pushNotif, extensionInstalled })
   const { cvs } = useCVs()
   const [progress, setProgress] = useState(null)
   const inFlightRef = useRef(null) // jobId handed out by this tab, until its result arrives
+  const handledRef = useRef(new Set()) // `${jobId}|${status}` applied this session
+  const drainedRef = useRef(false)
   // Callbacks/jobs through refs: the window listeners below outlive any one render.
   const updateRef = useRef(updateJob)
   const notifRef = useRef(pushNotif)
@@ -51,7 +54,7 @@ export function useAutoApply({ jobs, updateJob, pushNotif, extensionInstalled })
     jobsRef.current = jobs
   })
 
-  // Results / progress from the add-on; drain results stored while the app was closed.
+  // Results / progress from the add-on.
   useEffect(() => {
     if (!extensionInstalled) return
     const onResult = (e) => {
@@ -59,22 +62,33 @@ export function useAutoApply({ jobs, updateJob, pushNotif, extensionInstalled })
       if (!r?.jobId) return
       const { jobId, ...result } = r
       const job = jobsRef.current.find(j => j.id === jobId)
-      if (job && acceptsApplyResult(job.autoApply, result)) {
+      const action = classifyApplyResult(job, result, handledRef.current)
+      if (action === 'wait') return // jobs not loaded: no ack, the add-on keeps it for the next drain
+      if (action === 'apply') {
+        handledRef.current.add(`${jobId}|${result.status}`)
         updateRef.current(jobId, applyResultPatch(job, result, new Date()))
         notifRef.current('info', resultMessage(job.company, result), { company: job.company, position: job.position, jobId })
       }
+      releaseApplyLock(jobId)
       if (inFlightRef.current === jobId) { inFlightRef.current = null; setProgress(null) }
       window.dispatchEvent(new CustomEvent('jobtrackr-apply-ack', { detail: JSON.stringify({ jobId }) }))
     }
     const onProgress = (e) => { const p = parseDetail(e.detail); if (p?.jobId) setProgress(p) }
     window.addEventListener('jobtrackr-apply-result', onResult)
     window.addEventListener('jobtrackr-apply-progress', onProgress)
-    window.dispatchEvent(new CustomEvent('jobtrackr-apply-results-request'))
     return () => {
       window.removeEventListener('jobtrackr-apply-result', onResult)
       window.removeEventListener('jobtrackr-apply-progress', onProgress)
     }
   }, [extensionInstalled])
+
+  // Drain results stored while the app was closed — once, after jobs have loaded
+  // (a result for a job not yet in memory would be left un-applied).
+  useEffect(() => {
+    if (!extensionInstalled || !jobs?.length || drainedRef.current) return
+    drainedRef.current = true
+    window.dispatchEvent(new CustomEvent('jobtrackr-apply-results-request'))
+  }, [extensionInstalled, jobs])
 
   useEffect(() => {
     if (!extensionInstalled || !jobs?.length || !cvs?.length || !canRun()) return
@@ -89,6 +103,7 @@ export function useAutoApply({ jobs, updateJob, pushNotif, extensionInstalled })
 
     const job = nextAutoApplyJob(jobs, { enabledAt: getAutoApplyEnabledAt(), now })
     if (!job) return
+    if (!tryAcquireApplyLock(job.id, now)) return // another tab on this device has a job out
     const autoApply = { status: 'running', deviceId: deviceId(), startedAt: now.toISOString() }
     inFlightRef.current = job.id
     updateRef.current(job.id, { autoApply })
@@ -97,6 +112,7 @@ export function useAutoApply({ jobs, updateJob, pushNotif, extensionInstalled })
     const finish = (result) => {
       updateRef.current(job.id, applyResultPatch({ ...job, autoApply }, result, new Date()))
       notifRef.current('info', resultMessage(job.company, result), { company: job.company, position: job.position, jobId: job.id })
+      releaseApplyLock(job.id)
       inFlightRef.current = null
     }
 

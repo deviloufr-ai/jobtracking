@@ -1,7 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import {
   autoApplyEligibility, countSubmittedToday, isStaleClaim, applyResultPatch,
-  nextAutoApplyJob, acceptsApplyResult,
+  nextAutoApplyJob, acceptsApplyResult, classifyApplyResult, tryAcquireApplyLock, releaseApplyLock,
   AUTO_APPLY_DAILY_CAP,
 } from './autoApply'
 
@@ -108,5 +108,37 @@ describe('acceptsApplyResult', () => {
   it('lets a late submission override a stale failure', () => {
     expect(acceptsApplyResult({ status: 'failed', reason: 'stale' }, { status: 'submitted' })).toBe(true)
     expect(acceptsApplyResult({ status: 'failed', reason: 'stale' }, { status: 'failed' })).toBe(false)
+  })
+})
+
+describe('classifyApplyResult', () => {
+  const running = job({ autoApply: { status: 'running' } })
+  it('waits (no ack) when the job is not loaded yet', () => {
+    expect(classifyApplyResult(undefined, { status: 'submitted' }, new Set())).toBe('wait')
+  })
+  it('applies once, then acks the duplicate copy', () => {
+    const handled = new Set()
+    expect(classifyApplyResult(running, { status: 'submitted' }, handled)).toBe('apply')
+    handled.add('j1|submitted')
+    expect(classifyApplyResult(running, { status: 'submitted' }, handled)).toBe('ack')
+  })
+  it('acks a replay of an already-recorded result', () => {
+    expect(classifyApplyResult(job({ autoApply: { status: 'submitted' } }), { status: 'submitted' }, new Set())).toBe('ack')
+  })
+})
+
+describe('apply lock', () => {
+  beforeEach(() => localStorage.clear())
+  it('is exclusive until released', () => {
+    expect(tryAcquireApplyLock('a', now)).toBe(true)
+    expect(tryAcquireApplyLock('b', now)).toBe(false)
+    releaseApplyLock('b') // not the holder: no-op
+    expect(tryAcquireApplyLock('b', now)).toBe(false)
+    releaseApplyLock('a')
+    expect(tryAcquireApplyLock('b', now)).toBe(true)
+  })
+  it('expires after the stale window', () => {
+    expect(tryAcquireApplyLock('a', daysAgo(1))).toBe(true)
+    expect(tryAcquireApplyLock('b', now)).toBe(true)
   })
 })
