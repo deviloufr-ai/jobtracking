@@ -2151,6 +2151,41 @@ window.addEventListener('jobtrackr-batch-request', async (e) => {
   }
 })
 
+// ── Auto-apply bridge: app window events <-> background. Top frame only. ──
+if (window === window.top) {
+  const jtParse = (d) => { try { return JSON.parse(d) } catch { return null } }
+  const jtEmit = (name, obj) => window.dispatchEvent(new CustomEvent(name, { detail: JSON.stringify(obj) }))
+
+  window.addEventListener('jobtrackr-apply-request', async (e) => {
+    const request = jtParse(e.detail)
+    if (!request?.jobId) return
+    try {
+      const res = await browser.runtime.sendMessage({ type: 'AUTO_APPLY', request })
+      if (!res?.accepted && res?.reason !== 'duplicate') jtEmit('jobtrackr-apply-result', { jobId: request.jobId, status: 'failed', reason: res?.reason || 'unsupported' })
+    } catch {
+      jtEmit('jobtrackr-apply-result', { jobId: request.jobId, status: 'failed', reason: 'unsupported' })
+    }
+  })
+
+  window.addEventListener('jobtrackr-apply-results-request', async () => {
+    try {
+      const res = await browser.runtime.sendMessage({ type: 'GET_APPLY_RESULTS' })
+      for (const r of res?.results || []) jtEmit('jobtrackr-apply-result', r)
+    } catch {}
+  })
+
+  window.addEventListener('jobtrackr-apply-ack', (e) => {
+    const jobId = jtParse(e.detail)?.jobId
+    if (jobId) browser.runtime.sendMessage({ type: 'ACK_APPLY_RESULT', jobId }).catch(() => {})
+  })
+
+  browser.runtime.onMessage.addListener((msg) => {
+    if (msg.type === 'APPLY_RESULT') jtEmit('jobtrackr-apply-result', msg.result)
+    else if (msg.type === 'APPLY_PROGRESS') jtEmit('jobtrackr-apply-progress', msg.progress)
+    return false
+  })
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // SECTION 8 : Floating CV↔job match score pill (bottom-right)
 // A self-contained overlay: a colour-coded score pill that expands into a card

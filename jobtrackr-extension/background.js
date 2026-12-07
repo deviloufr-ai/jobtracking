@@ -5,6 +5,8 @@
 // defines `browser` from `chrome`; Firefox already has `browser` natively.
 if (typeof importScripts === 'function') {
   try { importScripts('browser-polyfill.js') } catch (e) {}
+  // Chrome only: Firefox MV2 doesn't list agent-core.js, so JTAgent stays undefined there.
+  try { importScripts('agent-core.js') } catch (e) {}
 }
 
 const DEFAULT_APP_URL = 'https://www.smartjobtracker.com'
@@ -97,6 +99,39 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try { sendResponse({ error: err.message }) } catch (e) {}
       })
     return true  // <-- keepAlive Firefox
+  }
+
+  // ─── Auto-apply bridge (app → content → here) ───
+  if (msg.type === 'AUTO_APPLY') {
+    if (!globalThis.JTAgent) { sendResponse({ accepted: false, reason: 'unsupported' }); return false }
+    const jobId = msg.request?.jobId
+    if (!jobId) { sendResponse({ accepted: false, reason: 'invalid' }); return false }
+    ;(async () => {
+      const { autoApplyResults } = await browser.storage.local.get('autoApplyResults')
+      if (applyRunning.has(jobId) || autoApplyResults?.[jobId]) return sendResponse({ accepted: false, reason: 'duplicate' })
+      applyRunning.add(jobId)
+      sendResponse({ accepted: true })
+      try { await runAutoApply(msg.request) }
+      catch { await emitApplyResult({ jobId, status: 'failed', reason: 'error' }) }
+      finally { applyRunning.delete(jobId) }
+    })()
+    return true
+  }
+
+  if (msg.type === 'GET_APPLY_RESULTS') {
+    if (!globalThis.JTAgent) { sendResponse({ results: [] }); return false }
+    browser.storage.local.get('autoApplyResults').then(({ autoApplyResults }) => {
+      sendResponse({ results: globalThis.JTAgent.pendingResults(autoApplyResults) })
+    })
+    return true
+  }
+
+  if (msg.type === 'ACK_APPLY_RESULT') {
+    if (!globalThis.JTAgent) { sendResponse({ ok: false }); return false }
+    browser.storage.local.get('autoApplyResults').then(({ autoApplyResults }) =>
+      browser.storage.local.set({ autoApplyResults: globalThis.JTAgent.ackResult(autoApplyResults, msg.jobId) })
+    ).then(() => sendResponse({ ok: true }))
+    return true
   }
 
   if (msg.type === 'GET_APP_URL') {
@@ -237,6 +272,30 @@ async function cleanupOldJDs() {
   } catch (e) {
     // Non-critical — ignore cleanup failures
   }
+}
+
+// ─── Auto-apply: result store + app-tab messaging ────────────────────────────
+const applyRunning = new Set() // jobIds in flight in this worker (lost on worker restart; the store covers finished ones)
+
+// Send to EVERY open app tab (the app may be open twice); tabs without the content script just throw.
+async function sendToAppTabs(message) {
+  const { appUrl } = await browser.storage.local.get('appUrl')
+  const base = appUrl || DEFAULT_APP_URL
+  const tabs = await browser.tabs.query({})
+  await Promise.all(tabs.filter(t => t.url && t.url.startsWith(base))
+    .map(t => browser.tabs.sendMessage(t.id, message).catch(() => {})))
+}
+
+// Persist first (survives a closed app), then push; deleted only on ACK_APPLY_RESULT.
+async function emitApplyResult(result) {
+  const { autoApplyResults } = await browser.storage.local.get('autoApplyResults')
+  await browser.storage.local.set({ autoApplyResults: globalThis.JTAgent.upsertResult(autoApplyResults, result) })
+  await sendToAppTabs({ type: 'APPLY_RESULT', result })
+}
+
+// Task 7 replaces this body with the agent loop.
+async function runAutoApply(request) {
+  await emitApplyResult({ jobId: request.jobId, status: 'failed', reason: 'not_implemented' })
 }
 
 // ─── Open / focus the JobTrackr app tab ──────────────────────────────────────
