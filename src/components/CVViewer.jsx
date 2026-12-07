@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { renderCV, TEMPLATES } from './CVGenerator'
 import { useDragDock } from '../hooks/useDragDock'
 import { deliverFile } from '../services/fileSave'
+import { cvPdfBlob } from '../services/cvPdf'
 
 // View a saved (adapted) CV — and, when onUpdate is provided, edit it in place:
 // switch the design/template live and tweak the Markdown content, then persist
@@ -45,48 +46,8 @@ export default function CVViewer({ job, onClose, inline = false, onUpdate = null
 
   const handleDownloadPDF = async () => {
     try {
-      const { default: html2pdf } = await import('html2pdf.js')
-      const element = document.createElement('div')
-      element.innerHTML = html
-      element.style.padding = '0'
-      element.style.margin = '0'
-      element.style.fontFamily = 'Arial, Helvetica, sans-serif'
-      element.style.lineHeight = '1.2'
-      element.style.color = '#000'
-      element.style.backgroundColor = '#fff'
-      element.style.width = '210mm'
-      element.style.boxSizing = 'border-box'
-      element.style.wordWrap = 'break-word'
-      element.style.overflowWrap = 'break-word'
-
-      const opt = {
-        margin: [12, 0, 14, 0],
-        filename: `${filename}.pdf`,
-        image: { type: 'jpeg', quality: 0.92 },
-        html2canvas: {
-          scale: 2,
-          useCORS: true,
-          allowTaint: true,
-          backgroundColor: '#ffffff',
-          logging: false,
-        },
-        jsPDF: {
-          unit: 'mm',
-          format: 'a4',
-          orientation: 'portrait',
-          compress: true,
-          hotfixes: ['px_scaling'],
-        },
-        pagebreak: {
-          mode: ['css', 'legacy'],
-          avoid: '.cv-block',
-        },
-      }
-
-      // Produce a Blob and route it through deliverFile so it works both on the
-      // web (browser download) and in the Android/iOS shell (share sheet). A bare
-      // html2pdf .save() silently no-ops inside the native WebView.
-      const blob = await html2pdf().set(opt).from(element).outputPdf('blob')
+      // Blob + deliverFile: works on web and in the native shell (bare .save() no-ops in the WebView).
+      const blob = await cvPdfBlob(html, filename)
       await deliverFile(blob, `${filename}.pdf`, 'application/pdf')
     } catch (err) {
       console.error('PDF download error:', err)

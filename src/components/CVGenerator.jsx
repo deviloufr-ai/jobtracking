@@ -4,6 +4,7 @@ import { resolveAutoLanguage, generateTailoredCV, suggestCvPoints } from '../ser
 import { trackCvGenerationStarted, trackCvGenerated } from '../services/analytics'
 import { pushLocalPrefs, AUX_PREFS_SYNCED_EVENT } from '../services/profileSync'
 import { deliverFile } from '../services/fileSave'
+import { cvPdfBlob } from '../services/cvPdf'
 import CVSuggestions from './CVSuggestions'
 
 // html2pdf is heavy (jsPDF + html2canvas); load it lazily at export time so it
@@ -792,73 +793,10 @@ function CVGeneratorPanel({ cv, cvs = [], job, editSaved = false, onBack, onSave
     // Save to candidature FIRST
     saveCV(md)
 
-    // Create temporary container with PDF content (allows multiple pages for full content)
-    const element = document.createElement('div')
-    element.innerHTML = html
-    element.style.padding = '0'
-    element.style.margin = '0'
-    element.style.fontFamily = 'Arial, Helvetica, sans-serif'
-    element.style.lineHeight = '1.2'
-    element.style.color = '#000'
-    element.style.backgroundColor = '#fff'
-    element.style.width = '210mm'
-    element.style.boxSizing = 'border-box'
-    element.style.wordWrap = 'break-word'
-    element.style.overflowWrap = 'break-word'
-
-    // Gentle page-break rules: let content flow across pages, but keep each
-    // experience block (and its bullets) intact when possible.
-    const style = document.createElement('style')
-    style.innerHTML = `
-      @page { size: A4; }
-      body { margin: 0; padding: 0; }
-    `
-    element.appendChild(style)
-
-    // Configure html2pdf options for optimal quality and file size.
-    // margin: [top, left, bottom, right] in mm — top/bottom apply to EVERY
-    // page so multi-page content never starts at the very edge. Horizontal
-    // margins are 0 here because the template provides them (consistent on
-    // all pages); setting them here too would double up.
-    const options = {
-      margin: [12, 0, 14, 0],
-      filename: `${filename}.pdf`,
-      image: { type: 'jpeg', quality: 0.92 },
-      html2canvas: {
-        scale: 2,              // Higher scale for crisp text rendering
-        useCORS: true,
-        allowTaint: true,
-        backgroundColor: '#ffffff',
-        logging: false,
-        imageTimeout: 10000,
-        letterRendering: true
-      },
-      jsPDF: {
-        orientation: 'portrait',
-        unit: 'mm',
-        format: 'a4',
-        compress: true,
-        hotfixes: ['px_scaling']
-      },
-      pagebreak: {
-        mode: ['css', 'legacy'],
-        avoid: '.cv-block'
-      }
-    }
-
-    // Produce a Blob and hand it to deliverFile: on the web that's a normal
-    // browser download; inside the Capacitor shell the WebView has no download
-    // manager, so deliverFile writes the file and opens the native share sheet
-    // instead (a bare html2pdf .save() silently no-ops there).
-    //
-    // Leave `element` detached and un-positioned: html2pdf mounts it in its own
-    // off-screen container for capture. Do NOT set position:absolute/fixed on
-    // it — the clone would then contribute zero height to that container and
-    // html2canvas would render a blank, 0-height page.
+    // Blob + deliverFile: browser download on web, share sheet in the native shell.
     try {
-      const { default: html2pdf } = await import('html2pdf.js')
-      const blob = await html2pdf().set(options).from(element).outputPdf('blob')
-      await deliverFile(blob, options.filename || 'cv.pdf', 'application/pdf')
+      const blob = await cvPdfBlob(html, filename, { imageTimeout: 10000, letterRendering: true })
+      await deliverFile(blob, `${filename}.pdf`, 'application/pdf')
     } catch (err) {
       // Was console-only: the button simply did nothing when html2pdf failed.
       console.error('PDF export error:', err)
