@@ -81,6 +81,13 @@ describe('applyResultPatch', () => {
     expect(p).not.toHaveProperty('history')
     expect(p.autoApply.reason).toBe('closed')
   })
+  it('treats afterSubmit results as sent (unconfirmed), keeping the reported autoApply status', () => {
+    const p = applyResultPatch(job(), { status: 'failed', reason: 'max_steps', afterSubmit: true }, now)
+    expect(p.status).toBe('sent')
+    expect(p.sentAt).toBe('2026-12-07')
+    expect(p.history.at(-1)).toEqual({ date: '2026-12-07', status: 'sent', note: 'Candidature envoyée automatiquement (non confirmée)' })
+    expect(p.autoApply).toMatchObject({ status: 'failed', reason: 'max_steps', afterSubmit: true })
+  })
 })
 
 describe('nextAutoApplyJob', () => {

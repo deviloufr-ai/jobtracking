@@ -104,6 +104,16 @@ describe('JTAgent agent-loop helpers', () => {
     expect(isStuck([{ name: 'wait' }, { name: 'wait' }, { name: 'wait' }])).toBe(false)
   })
 
+  it('looksLikeSubmit: send-like buttons only', () => {
+    const { looksLikeSubmit } = globalThis.JTAgent
+    for (const label of ['Submit application', 'Envoyer ma candidature', 'Postuler', 'Apply now', 'Soumettre', 'Send'])
+      expect(looksLikeSubmit({ role: 'button', label })).toBe(true)
+    expect(looksLikeSubmit({ role: 'link', label: 'Postuler' })).toBe(false)
+    expect(looksLikeSubmit({ role: 'button', label: 'Next' })).toBe(false)
+    expect(looksLikeSubmit({ role: 'button' })).toBe(false)
+    expect(looksLikeSubmit(null)).toBe(false)
+  })
+
   it('parseToolUse: first tool_use block', () => {
     expect(parseToolUse({ content: [{ type: 'text' }, { type: 'tool_use', name: 'click', input: { id: '0:3' } }] }))
       .toEqual({ name: 'click', input: { id: '0:3' } })

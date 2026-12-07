@@ -95,6 +95,10 @@
     return last.length === 3 && last[0].id != null && last.every(h => h.name === last[0].name && h.id === last[0].id)
   }
 
+  // A button whose label reads like the final send: a `click` on it gets the submit countdown.
+  const SUBMIT_LABEL_RE = /submit|send|envoyer|soumettre|postuler|apply|candidat/i
+  const looksLikeSubmit = (el) => el?.role === 'button' && SUBMIT_LABEL_RE.test(el.label || '')
+
   function parseToolUse(response) {
     const b = (response?.content || []).find(c => c.type === 'tool_use')
     return b ? { id: b.id, name: b.name, input: b.input || {} } : null
@@ -155,6 +159,6 @@
 
   root.JTAgent = {
     upsertResult, ackResult, pendingResults, pruneExpired, RESULT_TTL_MS, serializeSnapshot,
-    AGENT_TOOLS, pickSalary, isStuck, parseToolUse, buildAgentSystem, buildAgentMessages,
+    AGENT_TOOLS, pickSalary, isStuck, looksLikeSubmit, parseToolUse, buildAgentSystem, buildAgentMessages,
   }
 })(globalThis)

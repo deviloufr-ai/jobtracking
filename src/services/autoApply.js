@@ -38,12 +38,14 @@ export function autoApplyEligibility(job, { enabledAt, jobs, now }) {
 
 export function applyResultPatch(job, result, now) {
   const autoApply = { ...job.autoApply, ...result, finishedAt: now.toISOString() }
-  if (result.status !== 'submitted') return { autoApply }
+  // afterSubmit: the add-on clicked the send button but never saw a confirmation — still sent.
+  if (result.status !== 'submitted' && !result.afterSubmit) return { autoApply }
   const date = localDateISO(now)
+  const note = result.status === 'submitted' ? 'Candidature envoyée automatiquement' : 'Candidature envoyée automatiquement (non confirmée)'
   return {
     status: 'sent',
     sentAt: date,
-    history: [...(job.history || []), { date, status: 'sent', note: 'Candidature envoyée automatiquement' }],
+    history: [...(job.history || []), { date, status: 'sent', note }],
     autoApply,
   }
 }
