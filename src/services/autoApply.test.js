@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   autoApplyEligibility, countSubmittedToday, isStaleClaim, applyResultPatch,
+  nextAutoApplyJob, acceptsApplyResult,
   AUTO_APPLY_DAILY_CAP,
 } from './autoApply'
 
@@ -79,5 +80,33 @@ describe('applyResultPatch', () => {
     expect(p).not.toHaveProperty('status')
     expect(p).not.toHaveProperty('history')
     expect(p.autoApply.reason).toBe('closed')
+  })
+})
+
+describe('nextAutoApplyJob', () => {
+  it('picks the newest eligible job', () => {
+    const jobs = [
+      job({ id: 'old', createdAt: '2026-12-02T10:00:00' }),
+      job({ id: 'new', createdAt: '2026-12-06T10:00:00' }),
+      job({ id: 'done', createdAt: '2026-12-07T10:00:00', autoApply: { status: 'failed' } }),
+    ]
+    expect(nextAutoApplyJob(jobs, { enabledAt, now }).id).toBe('new')
+  })
+  it('returns null when nothing is eligible', () => {
+    expect(nextAutoApplyJob([job({ addedVia: 'gmail' })], { enabledAt, now })).toBeNull()
+    expect(nextAutoApplyJob([job()], { enabledAt: null, now })).toBeNull()
+  })
+})
+
+describe('acceptsApplyResult', () => {
+  it('applies to a running claim only once', () => {
+    expect(acceptsApplyResult({ status: 'running' }, { status: 'failed' })).toBe(true)
+    expect(acceptsApplyResult({ status: 'submitted' }, { status: 'submitted' })).toBe(false)
+    expect(acceptsApplyResult({ status: 'blocked', reason: 'closed' }, { status: 'blocked' })).toBe(false)
+    expect(acceptsApplyResult(undefined, { status: 'submitted' })).toBe(false)
+  })
+  it('lets a late submission override a stale failure', () => {
+    expect(acceptsApplyResult({ status: 'failed', reason: 'stale' }, { status: 'submitted' })).toBe(true)
+    expect(acceptsApplyResult({ status: 'failed', reason: 'stale' }, { status: 'failed' })).toBe(false)
   })
 })

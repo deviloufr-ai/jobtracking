@@ -54,3 +54,18 @@ export function setAutoApplyEnabled(on) {
   if (on) localStorage.setItem(ENABLED_KEY, new Date().toISOString())
   else localStorage.removeItem(ENABLED_KEY)
 }
+
+// Next job to auto-apply to: the newest eligible one (by createdAt), or null.
+export function nextAutoApplyJob(jobs, { enabledAt, now }) {
+  const time = j => new Date(j.createdAt || j.updated_at || j.date).getTime() || 0
+  return [...jobs].sort((a, b) => time(b) - time(a))
+    .find(j => autoApplyEligibility(j, { enabledAt, jobs, now }).ok) || null
+}
+
+// A result from the add-on is applied once: to a running claim, or as a late
+// "submitted" over a claim already failed as stale (the application did go out).
+// Replays of an already-recorded result are ignored.
+export function acceptsApplyResult(autoApply, result) {
+  if (autoApply?.status === 'running') return true
+  return result?.status === 'submitted' && autoApply?.status === 'failed' && autoApply.reason === 'stale'
+}
