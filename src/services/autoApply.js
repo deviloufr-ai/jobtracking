@@ -47,3 +47,10 @@ export function applyResultPatch(job, result, now) {
     autoApply,
   }
 }
+
+const ENABLED_KEY = 'jobtrackr_auto_apply_enabled_at'
+export const getAutoApplyEnabledAt = () => localStorage.getItem(ENABLED_KEY)
+export function setAutoApplyEnabled(on) {
+  if (on) localStorage.setItem(ENABLED_KEY, new Date().toISOString())
+  else localStorage.removeItem(ENABLED_KEY)
+}

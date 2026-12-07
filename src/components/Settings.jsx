@@ -22,7 +22,9 @@ import { loadLocalProfile, pushProfile, pushLocalPrefs, PROFILE_SYNCED_EVENT } f
 import { runSyncDiagnostic } from '../services/syncDiagnostic'
 import SyncQueueInspector from './SyncQueueInspector'
 import { runCalendarDiagnostic } from '../services/calendarDiagnostic'
-import { aiFetch, getProviderKey, setProviderKey } from '../services/apiKey'
+import { aiFetch, getProviderKey, setProviderKey, getAiProvider } from '../services/apiKey'
+import { getAutoApplyEnabledAt, setAutoApplyEnabled } from '../services/autoApply'
+import { CURRENCIES } from '../utils/compensation'
 import { extractToolsFromJobs, extractToolsFromCVs } from '../utils/toolsExtract'
 import { AI_PROVIDERS, AI_PROVIDER_IDS, DEFAULT_AI_PROVIDER } from '../constants/aiProviders'
 import { Capacitor } from '@capacitor/core'
@@ -240,6 +242,10 @@ export default function Settings({ jobs, syncUserId, onMergeDuplicates, onUpdate
   // correct even before the React settings state finishes loading from IndexedDB.
   const [apiKey, setApiKey] = useState(() => getProviderKey() || '')
   const [apiKeySaved, setApiKeySaved] = useState(false)
+  // Auto-apply is per-device and needs the user's OWN Claude key (agent runs on /api/claude).
+  const [autoApplyOn, setAutoApplyOn] = useState(() => !!getAutoApplyEnabledAt())
+  const canAutoApply = getAiProvider() === 'anthropic' && !!getProviderKey('anthropic')
+  const toggleAutoApply = (on) => { setAutoApplyEnabled(on); setAutoApplyOn(on) }
   const [apiKeyVisible, setApiKeyVisible] = useState(false)
   const [apiKeyTested, setApiKeyTested] = useState(false)
   const [apiKeyTestLoading, setApiKeyTestLoading] = useState(false)
@@ -455,7 +461,7 @@ export default function Settings({ jobs, syncUserId, onMergeDuplicates, onUpdate
       // Preserve the user-curated tools bank across a re-extract — extract-profile
       // rebuilds the profile from the CV and doesn't know about `tools`, so without
       // this a re-extract would silently wipe the reusable set.
-      const extracted = { ...data.profile, tools: Array.isArray(profile.tools) ? profile.tools : [], extractedFrom: cv.name }
+      const extracted = { ...data.profile, tools: Array.isArray(profile.tools) ? profile.tools : [], salaryExpectation: profile.salaryExpectation, extractedFrom: cv.name }
       saveProfile(extracted)
       setProfile(extracted)
       setProfileSaved(true)
@@ -771,6 +777,33 @@ export default function Settings({ jobs, syncUserId, onMergeDuplicates, onUpdate
                   </Row>
                 </Card>
 
+                <Card title={t('settingsProfile.salaryTitle')} subtitle={t('settingsProfile.salarySubtitle')}>
+                  <div className="flex gap-2">
+                    <input
+                      type="number" min="0"
+                      aria-label={t('settingsProfile.salaryTitle')}
+                      value={profile.salaryExpectation?.amount ?? ''}
+                      onChange={e => updateProfile('salaryExpectation', { currency: 'EUR', period: 'year', ...profile.salaryExpectation, amount: e.target.value === '' ? '' : Number(e.target.value) })}
+                      className="flex-1 min-w-0 text-sm border border-gray-200 rounded-lg px-3 py-2"
+                    />
+                    <select
+                      value={profile.salaryExpectation?.currency || 'EUR'}
+                      onChange={e => updateProfile('salaryExpectation', { period: 'year', ...profile.salaryExpectation, currency: e.target.value })}
+                      className="text-sm border border-gray-200 rounded-lg px-2 py-2"
+                    >
+                      {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                    <select
+                      value={profile.salaryExpectation?.period || 'year'}
+                      onChange={e => updateProfile('salaryExpectation', { currency: 'EUR', ...profile.salaryExpectation, period: e.target.value })}
+                      className="text-sm border border-gray-200 rounded-lg px-2 py-2"
+                    >
+                      <option value="year">{t('settingsProfile.salaryYear')}</option>
+                      <option value="month">{t('settingsProfile.salaryMonth')}</option>
+                    </select>
+                  </div>
+                </Card>
+
                 {/* Mes outils — reusable tools bank, folded into every CV generation */}
                 <Card title={t('settingsProfile.toolsTitle')} subtitle={t('settingsProfile.toolsSubtitle')}>
                   {/* Current bank */}
@@ -970,6 +1003,20 @@ export default function Settings({ jobs, syncUserId, onMergeDuplicates, onUpdate
                       <p className="text-xs text-blue-600 mt-0.5">{t('settingsAPI.neverSentToServer')}</p>
                     </div>
                   </div>
+                </Card>
+
+                <Card title={t('settingsAPI.autoApplyTitle')}>
+                  <label className={`flex items-start gap-2 text-sm text-gray-700 ${canAutoApply ? '' : 'opacity-50'}`}>
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={autoApplyOn && canAutoApply}
+                      disabled={!canAutoApply}
+                      onChange={e => toggleAutoApply(e.target.checked)}
+                    />
+                    {t('settingsAPI.autoApplyLabel')}
+                  </label>
+                  {!canAutoApply && <p className="text-xs text-gray-500">{t('settingsAPI.autoApplyNeedsKey')}</p>}
                 </Card>
 
                 <Card title={t('settingsAPI.providerCardTitle')}>

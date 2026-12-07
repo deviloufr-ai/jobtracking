@@ -867,7 +867,7 @@ export default function App() {
 
   const handleSave = (form) => {
     if (modal === 'add') {
-      addJobWithNotif(form)
+      addJobWithNotif({ ...form, addedVia: 'manual' })
       showToast('Candidature ajoutée !')
     } else {
       updateJob(modal.id, form)
@@ -1911,7 +1911,7 @@ export default function App() {
       {linkedInImport && (
         <LinkedInImport
           initialUrl={linkedInImport.url}
-          onImport={(job) => { addJobWithNotif(job); showToast(t('linkedinImport.added') || `${job.company} ajouté !`); setActiveTab('tracker') }}
+          onImport={(job) => { addJobWithNotif({ ...job, addedVia: 'link' }); showToast(t('linkedinImport.added') || `${job.company} ajouté !`); setActiveTab('tracker') }}
           onClose={() => setLinkedInImport(null)}
           existingJobs={jobs}
           t={t}

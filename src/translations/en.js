@@ -1252,6 +1252,10 @@ export const en = {
     aiExperience: 'AI experience / Recent projects',
     motivation: 'Motivation / Default pitch',
     keyAchievements: 'Key achievements',
+    salaryTitle: 'Salary expectation',
+    salarySubtitle: 'Used by auto-apply when an application form asks for it.',
+    salaryYear: 'per year',
+    salaryMonth: 'per month',
     toolsTitle: '🧰 My tools',
     toolsSubtitle: 'Your tools and technologies, reused on every CV generation. Add them from your applications or your CV.',
     toolsPlaceholder: 'Add a tool (e.g. Figma, SQL, Jira)…',
@@ -1295,6 +1299,9 @@ export const en = {
 
   // Settings - API Tab
   settingsAPI: {
+    autoApplyTitle: 'Auto-apply',
+    autoApplyLabel: 'Apply automatically (Chrome + add-on)',
+    autoApplyNeedsKey: 'Requires Claude as AI provider with your own API key.',
     subtitle: 'Use your own Claude API key to avoid rate limits',
     privateKeyInfo: 'Your API key remains private and stored locally',
     neverSentToServer: 'It is never sent to SmartJobTracker server',
