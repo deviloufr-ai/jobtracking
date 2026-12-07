@@ -74,3 +74,76 @@ describe('JTAgent serializeSnapshot', () => {
     expect(out).toContain('[2:1] password "Mot de passe" type=password')
   })
 })
+
+describe('JTAgent agent-loop helpers', () => {
+  const { pickSalary, isStuck, parseToolUse, buildAgentSystem, buildAgentMessages, AGENT_TOOLS } = globalThis.JTAgent
+  const exp = { amount: 65000, currency: 'EUR', period: 'year' }
+
+  it('pickSalary: compensation wins only when higher, same period and currency', () => {
+    expect(pickSalary(exp, { base: 70000, basePeriod: 'year' }).amount).toBe(70000)
+    expect(pickSalary(exp, { base: 60000 }).amount).toBe(65000)
+    expect(pickSalary(exp, { base: 7000, basePeriod: 'month' }).amount).toBe(65000)
+    expect(pickSalary(exp, { base: 90000, currency: 'USD' }).amount).toBe(65000)
+    expect(pickSalary(exp, { baseMax: 80000 })).toEqual({ amount: 80000, currency: 'EUR', period: 'year' })
+    expect(pickSalary(exp, null)).toEqual(exp)
+  })
+
+  it('pickSalary: no usable expectation → null', () => {
+    expect(pickSalary(null, { baseMax: 80000 })).toBeNull()
+    expect(pickSalary({ amount: '', currency: 'EUR', period: 'year' }, { base: 70000 })).toBeNull()
+    expect(pickSalary({ amount: -5, period: 'year' }, null)).toBeNull()
+    expect(pickSalary({ amount: NaN, period: 'year' }, null)).toBeNull()
+  })
+
+  it('isStuck: same name+id 3× in a row', () => {
+    const c = { name: 'click', id: '0:3' }
+    expect(isStuck([c, c, c])).toBe(true)
+    expect(isStuck([c, c])).toBe(false)
+    expect(isStuck([c, { name: 'type', id: '0:3' }, c])).toBe(false)
+    expect(isStuck([{ name: 'click', id: '0:1' }, c, c, c])).toBe(true)
+    expect(isStuck([{ name: 'wait' }, { name: 'wait' }, { name: 'wait' }])).toBe(false)
+  })
+
+  it('parseToolUse: first tool_use block', () => {
+    expect(parseToolUse({ content: [{ type: 'text' }, { type: 'tool_use', name: 'click', input: { id: '0:3' } }] }))
+      .toEqual({ name: 'click', input: { id: '0:3' } })
+    expect(parseToolUse({ content: [{ type: 'text', text: 'hi' }] })).toBeNull()
+    expect(parseToolUse(null)).toBeNull()
+  })
+
+  it('buildAgentSystem: rules, salary answer, letter, untrusted-page rule', () => {
+    const s = buildAgentSystem(
+      { company: 'Acme', position: 'PM', jobDescription: 'JD', salaryExpectation: exp, compensation: { base: 70000, basePeriod: 'year' }, letter: 'Dear Acme' },
+      { name: 'Alex' }, 'CV TEXT')
+    expect(s).toContain('prefer not to say')
+    expect(s).toContain('70000')
+    expect(s).toContain('Dear Acme')
+    expect(s).toContain('CV TEXT')
+    expect(s).toMatch(/untrusted/i)
+    expect(s).toMatch(/password/i)
+    expect(buildAgentSystem({ company: 'A' }, null, null)).toContain('missing_info')
+  })
+
+  it('AGENT_TOOLS declares every action', () => {
+    expect(AGENT_TOOLS.map(t => t.name)).toEqual(['click', 'type', 'select', 'check', 'upload_cv', 'scroll', 'wait', 'submit', 'done', 'blocked'])
+    expect(AGENT_TOOLS.find(t => t.name === 'blocked').input_schema.properties.reason.enum).toContain('cancelled')
+  })
+
+  it('buildAgentMessages: alternates user/assistant, pairs tool_result ids, keeps the last 6 steps', () => {
+    const steps = Array.from({ length: 8 }, (_, i) => ({ toolUseId: `t${i}`, name: 'click', input: { id: `0:${i}` }, result: { ok: true } }))
+    const m = buildAgentMessages(steps, 'SNAP')
+    expect(m).toHaveLength(13) // intro + 6 × (assistant, user)
+    m.forEach((msg, i) => expect(msg.role).toBe(i % 2 ? 'assistant' : 'user'))
+    for (let i = 1; i < m.length; i += 2) {
+      expect(m[i].content[0].type).toBe('tool_use')
+      expect(m[i + 1].content[0]).toMatchObject({ type: 'tool_result', tool_use_id: m[i].content[0].id })
+    }
+    expect(m[1].content[0].id).toBe('t2')
+    expect(m[0].content[0].text).toContain('click 0:0')   // dropped steps summarised
+    expect(JSON.stringify(m.at(-1))).toContain('SNAP')
+    expect(JSON.stringify(m.slice(0, -1))).not.toContain('SNAP') // only the current snapshot
+    const first = buildAgentMessages([], 'SNAP')
+    expect(first).toHaveLength(1)
+    expect(JSON.stringify(first)).toContain('SNAP')
+  })
+})

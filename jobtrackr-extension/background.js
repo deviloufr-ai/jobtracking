@@ -293,9 +293,227 @@ async function emitApplyResult(result) {
   await sendToAppTabs({ type: 'APPLY_RESULT', result })
 }
 
-// Task 7 replaces this body with the agent loop.
+// ─── Auto-apply agent loop (Chrome only: chrome.debugger / webNavigation / scripting) ───
+// snapshot all frames → Claude picks ONE tool → execute (trusted CDP input) → repeat.
+const AGENT_MAX_STEPS = 40
+const AGENT_MAX_MS = 6 * 60 * 1000
+const SUBMIT_COUNTDOWN_S = 10
+const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+const withTimeout = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error('timeout') })])
+
+// Short idle, then wait out any navigation the action started.
+async function settleTab(tabId, maxMs = 15000, idleMs = 800) {
+  await sleep(idleMs)
+  await new Promise((resolve) => {
+    const finish = () => { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(onUpdated); resolve() }
+    const onUpdated = (id, info) => { if (id === tabId && info.status === 'complete') finish() }
+    const timer = setTimeout(finish, maxMs)
+    chrome.tabs.onUpdated.addListener(onUpdated)
+    chrome.tabs.get(tabId).then(t => { if (t.status === 'complete') finish() }, finish)
+  })
+}
+
+const frameMsg = (tabId, frameId, msg, ms = 5000) => withTimeout(chrome.tabs.sendMessage(tabId, msg, { frameId }), ms)
+
+// Every frame that answers AGENT_SNAPSHOT (frames without our content script are skipped).
+async function snapshotFrames(tabId) {
+  const all = (await chrome.webNavigation.getAllFrames({ tabId })) || []
+  const snaps = await Promise.all(all.map(f => frameMsg(tabId, f.frameId, { type: 'AGENT_SNAPSHOT' })
+    .then(s => s && Array.isArray(s.elements) ? { frameId: f.frameId, parentFrameId: f.parentFrameId, url: s.url, elements: s.elements, text: s.text } : null)
+    .catch(() => null)))
+  return snaps.filter(Boolean).sort((a, b) => a.frameId - b.frameId)
+}
+
+// Iframe offset: the child frame posts a token to its parent; the parent's isolated world
+// finds the <iframe> whose contentWindow is event.source (works cross-origin) and returns its
+// content-box rect, scrolling the parent first if the target point would be off-screen.
+async function iframeOffset(tabId, frameId, parentFrameId, localY) {
+  const token = `jt${Math.random().toString(36).slice(2)}`
+  const run = (fid, func, args) => chrome.scripting.executeScript({ target: { tabId, frameIds: [fid] }, func, args }).then(r => r?.[0]?.result)
+  await run(parentFrameId, (tok) => {
+    const probes = (globalThis.__jtFrameProbe ||= {})
+    const onMsg = (e) => {
+      if (e.data?.__jtProbe !== tok) return
+      probes[tok] = [...document.querySelectorAll('iframe, frame')].find(f => f.contentWindow === e.source) || null
+      removeEventListener('message', onMsg)
+    }
+    addEventListener('message', onMsg)
+  }, [token])
+  await run(frameId, (tok) => { parent.postMessage({ __jtProbe: tok }, '*') }, [token])
+  return run(parentFrameId, async (tok, y) => {
+    const probes = globalThis.__jtFrameProbe || {}
+    for (let i = 0; i < 20 && !(tok in probes); i++) await new Promise(r => setTimeout(r, 50))
+    const el = probes[tok]; delete probes[tok]
+    if (!el) return null
+    const box = () => { const r = el.getBoundingClientRect(); return { x: r.x + el.clientLeft, y: r.y + el.clientTop } }
+    let b = box()
+    if (b.y + y < 0 || b.y + y > innerHeight) { scrollBy(0, b.y + y - innerHeight / 2); b = box() }
+    return b
+  }, [token, localY])
+}
+
+// Local frame point → top-level viewport point (walks up nested iframes; ancestors come from
+// webNavigation, not the snapshot, since an ancestor without our content script still has an offset).
+async function toViewport(tabId, frameId, point) {
+  const byId = new Map(((await chrome.webNavigation.getAllFrames({ tabId })) || []).map(f => [f.frameId, f]))
+  let p = point
+  for (let f = byId.get(frameId); f && f.parentFrameId >= 0; f = byId.get(f.parentFrameId)) {
+    const o = await iframeOffset(tabId, f.frameId, f.parentFrameId, p.y)
+    if (!o) throw new Error('iframe offset unavailable')
+    p = { x: p.x + o.x, y: p.y + o.y }
+  }
+  return p
+}
+
+const cdp = (tabId, method, params) => chrome.debugger.sendCommand({ tabId }, method, params)
+
+// Trusted click at the element centre. AGENT_RECT scrolls it into view first (snapshot rects are stale).
+async function cdpClick(tabId, frameId, n) {
+  const r = await frameMsg(tabId, frameId, { type: 'AGENT_RECT', n })
+  if (!r?.rect) return { ok: false, error: r?.error || 'no rect' }
+  const p = await toViewport(tabId, frameId, { x: r.rect.x + r.rect.width / 2, y: r.rect.y + r.rect.height / 2 })
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y })
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', clickCount: 1 })
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', clickCount: 1 })
+  return { ok: true }
+}
+
+// Countdown overlay in the top frame, driven from here (a hidden tab's timers are throttled).
+// true = go; false = Annuler clicked or the overlay vanished (fail safe: no send).
+async function submitCountdown(tabId, company) {
+  const run = (func, args = []) => chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func, args }).then(r => r?.[0]?.result)
+  await run((label) => {
+    document.getElementById('jt-agent-countdown')?.remove()
+    globalThis.__jtSubmitCancel = false
+    const box = document.createElement('div')
+    box.id = 'jt-agent-countdown' // jt- prefix: the agent snapshot ignores it
+    box.setAttribute('role', 'alertdialog')
+    box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;background:#111827;color:#fff;font:14px/1.4 system-ui,sans-serif;padding:12px 16px;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.3);display:flex;gap:12px;align-items:center'
+    const text = document.createElement('span')
+    text.id = 'jt-agent-countdown-text'
+    text.textContent = label
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.textContent = 'Annuler'
+    btn.style.cssText = 'background:#fff;color:#111827;border:0;border-radius:6px;padding:6px 12px;font-weight:600;cursor:pointer'
+    btn.addEventListener('click', () => { globalThis.__jtSubmitCancel = true; box.remove() })
+    box.append(text, btn)
+    document.documentElement.appendChild(box)
+  }, [`SmartJobTracker : envoi de la candidature${company ? ` (${company})` : ''} dans ${SUBMIT_COUNTDOWN_S} s`])
+  for (let s = SUBMIT_COUNTDOWN_S - 1; s >= 0; s--) {
+    await sleep(1000)
+    const state = await run((left) => {
+      if (globalThis.__jtSubmitCancel) return 'cancel'
+      const t = document.getElementById('jt-agent-countdown-text')
+      if (!t) return 'gone'
+      t.textContent = t.textContent.replace(/\d+ s$/, `${left} s`)
+      if (left === 0) document.getElementById('jt-agent-countdown').remove()
+      return 'ok'
+    }, [s]).catch(() => 'gone')
+    if (state !== 'ok') return false
+  }
+  return true
+}
+
+// Runs one tool call. Returns the tool_result payload ({ ok, error? }) or { cancelled: true }.
+async function executeAgentAction(tabId, frames, call, request, apiKey) {
+  const { name, input } = call
+  if (name === 'wait') { await sleep(Math.min(5, Math.max(0, Number(input.seconds) || 1)) * 1000); return { ok: true } }
+  if (name === 'scroll') return frameMsg(tabId, 0, { type: 'AGENT_ACT', action: 'scroll', value: input.direction === 'up' ? 'up' : 'down' })
+  const m = /^(\d+):(\d+)$/.exec(String(input.id || ''))
+  const frame = m && frames.find(f => f.frameId === Number(m[1]))
+  const el = frame && frame.elements.find(e => e.n === Number(m[2]))
+  if (!el) return { ok: false, error: `unknown element id ${input.id}` }
+  const frameId = frame.frameId, n = el.n
+  switch (name) {
+    case 'click': return cdpClick(tabId, frameId, n)
+    case 'type': {
+      const text = String(input.text ?? '')
+      if (el.role === 'password') return { ok: false, error: 'refused: never type into a password field' }
+      if (apiKey && text.includes(apiKey)) return { ok: false, error: 'refused: secret' }
+      const clicked = await cdpClick(tabId, frameId, n)
+      if (!clicked.ok) return clicked
+      await sleep(100)
+      // Select the existing value so insertText replaces it.
+      await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2, commands: ['selectAll'] })
+      await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 })
+      await cdp(tabId, 'Input.insertText', { text })
+      return { ok: true }
+    }
+    case 'select': return frameMsg(tabId, frameId, { type: 'AGENT_ACT', action: 'select', n, value: String(input.option ?? '') })
+    case 'check': return frameMsg(tabId, frameId, { type: 'AGENT_ACT', action: 'check', n, value: input.value ? 'yes' : 'no' })
+    case 'upload_cv': return frameMsg(tabId, frameId, { type: 'AGENT_ACT', action: 'upload_cv', n, value: request.cv?.dataUrl, fileName: request.cv?.name }, 15000)
+    case 'submit': {
+      if (!(await submitCountdown(tabId, request.company))) return { cancelled: true }
+      return cdpClick(tabId, frameId, n)
+    }
+  }
+  return { ok: false, error: `unknown tool ${name}` }
+}
+
+const clip = (s, n = 300) => String(s || '').slice(0, n)
+
 async function runAutoApply(request) {
-  await emitApplyResult({ jobId: request.jobId, status: 'failed', reason: 'not_implemented' })
+  const { jobId, company } = request
+  const JT = globalThis.JTAgent
+  let result = null, tabId = null, attached = false, userDetached = false, submitted = false
+  const keepalive = setInterval(() => chrome.runtime.getPlatformInfo(() => {}), 20000) // keeps the MV3 worker alive
+  const onDetach = (src, reason) => { if (src.tabId === tabId) { attached = false; if (reason === 'canceled_by_user') userDetached = true } }
+  chrome.debugger.onDetach.addListener(onDetach)
+  try {
+    const { apiKey, profile, cvText } = await browser.storage.local.get(['apiKey', 'profile', 'cvText'])
+    if (!apiKey) { result = { status: 'failed', reason: 'no_key' }; return } // own key only, never the shared trial
+    if (!request.url) { result = { status: 'failed', reason: 'no_url' }; return }
+    tabId = (await chrome.tabs.create({ url: request.url, active: false })).id
+    await settleTab(tabId, 30000, 0)
+    await chrome.debugger.attach({ tabId }, '1.3')
+    attached = true
+
+    const system = JT.buildAgentSystem(request, profile, cvText)
+    const started = Date.now()
+    const steps = []   // { toolUseId, name, input, result } — the model's memory
+    const actions = [] // { name, id } — stuck detection
+    for (let step = 1; ; step++) {
+      if (step > AGENT_MAX_STEPS) { result = { status: 'failed', reason: 'max_steps' }; break }
+      if (Date.now() - started > AGENT_MAX_MS) { result = { status: 'failed', reason: 'timeout' }; break }
+      const frames = await snapshotFrames(tabId)
+      const snapshot = frames.length ? JT.serializeSnapshot(frames) : '(no readable frame yet — the page may still be loading)'
+      const body = [JT.buildAgentMessages(steps, snapshot), 1024, 45000, { system, tools: JT.AGENT_TOOLS, tool_choice: { type: 'any' } }]
+      const response = await callClaudeAPI(...body).catch(() => sleep(3000).then(() => callClaudeAPI(...body))) // one retry
+      const call = JT.parseToolUse(response)
+      if (!call) { result = { status: 'failed', reason: 'no_action' }; break }
+      sendToAppTabs({ type: 'APPLY_PROGRESS', progress: { jobId, step, action: call.name } }).catch(() => {})
+
+      if (call.name === 'done') {
+        result = submitted ? { status: 'submitted', evidence: clip(call.input.evidence) } : { status: 'failed', reason: 'no_submit', details: clip(call.input.evidence) }
+        break
+      }
+      if (call.name === 'blocked') { result = { status: 'blocked', reason: call.input.reason || 'unknown', details: clip(call.input.details) }; break }
+      actions.push({ name: call.name, id: call.input.id })
+      if (JT.isStuck(actions)) { result = { status: 'failed', reason: 'stuck', details: `${call.name} ${call.input.id}` }; break }
+
+      const out = await executeAgentAction(tabId, frames, call, request, apiKey).catch(e => ({ ok: false, error: e.message }))
+      if (out?.cancelled) { result = { status: 'blocked', reason: 'cancelled' }; break }
+      if (userDetached) { result = { status: 'blocked', reason: 'cancelled', details: 'debugger detached' }; break }
+      if (call.name === 'submit' && out?.ok) submitted = true
+      steps.push({ toolUseId: call.id, name: call.name, input: call.input, result: out || { ok: false, error: 'no response' } })
+      await settleTab(tabId)
+    }
+  } catch (e) {
+    result = userDetached ? { status: 'blocked', reason: 'cancelled', details: 'debugger detached' } : { status: 'failed', reason: 'error', details: clip(e?.message) }
+  } finally {
+    clearInterval(keepalive)
+    chrome.debugger.onDetach.removeListener(onDetach)
+    if (attached) await chrome.debugger.detach({ tabId }).catch(() => {})
+    if (submitted && result.status !== 'submitted') result.afterSubmit = true // the send button WAS clicked: check the tab
+    if (result.status === 'submitted') await chrome.tabs.remove(tabId).catch(() => {}) // left open otherwise so the user can finish
+    const outcome = result.status === 'submitted' ? 'candidature envoyée'
+      : `${result.status === 'blocked' ? 'bloquée' : 'échec'} (${result.reason})`
+    try {
+      chrome.notifications.create(`jt-apply-${jobId}`, { type: 'basic', iconUrl: 'icon48.png', title: 'SmartJobTracker — candidature auto', message: `${company || 'Offre'} : ${outcome}` }, () => void chrome.runtime.lastError)
+    } catch {}
+    await emitApplyResult({ jobId, ...result })
+  }
 }
 
 // ─── Open / focus the JobTrackr app tab ──────────────────────────────────────
@@ -424,13 +642,13 @@ async function handleAutofill(msg) {
 // ─── Shared Claude API helper with timeout ───────────────────────────────────
 // Routes through the JobTrackr proxy (/api/claude) which holds the shared
 // ANTHROPIC_API_KEY server-side. Users no longer need to supply their own key.
-async function callClaudeAPI(messages, maxTokens = 2000, timeoutMs = 10000) {
+async function callClaudeAPI(messages, maxTokens = 2000, timeoutMs = 10000, extra = {}) {
   const { appUrl, apiKey } = await browser.storage.local.get(['appUrl', 'apiKey'])
   const targetUrl = appUrl || DEFAULT_APP_URL
 
   // No key → shared JobTrackr key (free trial, quota-capped). Key present →
   // forwarded so the proxy treats the call as unlimited.
-  const payload = { model: CLAUDE_MODEL, max_tokens: maxTokens, messages }
+  const payload = { model: CLAUDE_MODEL, max_tokens: maxTokens, messages, ...extra }
   if (apiKey) payload.apiKey = apiKey
 
   const controller = new AbortController()
