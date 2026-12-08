@@ -98,7 +98,7 @@ export function saveBaseCvId(id) {
 // Default template for batch generation, persisted separately from the one-job
 // generator's in-session pick.
 export function loadTemplate() {
-  try { return localStorage.getItem(TEMPLATE_KEY) || 'standard' } catch { return 'standard' }
+  try { return localStorage.getItem(TEMPLATE_KEY) || 'minimal' } catch { return 'minimal' }
 }
 export function saveTemplate(id) {
   try { localStorage.setItem(TEMPLATE_KEY, id) } catch { /* ignore */ }
@@ -218,7 +218,7 @@ export async function suggestCvPoints({ cvText, jobDescription, company, positio
 // language → generate → package a ready-to-save result. Throws an error with
 // `code === 'NO_JD'` when the candidature has no description to generate from, so
 // the batch can mark it "skipped" rather than "failed".
-export async function generateCVForJob({ job, cvText, language = 'auto', template = 'standard', skillsMode = 'none' }) {
+export async function generateCVForJob({ job, cvText, language = 'auto', template = 'minimal', skillsMode = 'none' }) {
   const jd = (await fetchJobDescription(job) || '').trim()
   if (!jd) {
     const err = new Error('No job description available for this application')

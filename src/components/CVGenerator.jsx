@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import AIPanelBoundary from './AIPanelBoundary'
-import { resolveAutoLanguage, generateTailoredCV, suggestCvPoints } from '../services/cvGeneration'
+import { resolveAutoLanguage, generateTailoredCV, suggestCvPoints, loadTemplate } from '../services/cvGeneration'
 import { trackCvGenerationStarted, trackCvGenerated } from '../services/analytics'
 import { pushLocalPrefs, AUX_PREFS_SYNCED_EVENT } from '../services/profileSync'
 import { deliverFile } from '../services/fileSave'
@@ -523,7 +523,7 @@ function CVGeneratorPanel({ cv, cvs = [], job, editSaved = false, onBack, onSave
   const [impactScore, setImpactScore] = useState(savedCV?.impactScore ?? null)
   const [isEditing, setIsEditing]   = useState(false)
   const [viewMode, setViewMode]     = useState('split')
-  const [template, setTemplate]     = useState(savedCV?.template || 'standard')
+  const [template, setTemplate]     = useState(savedCV ? (savedCV.template || 'standard') : loadTemplate())
   const [showTemplatePicker, setShowTemplatePicker] = useState(false)
   const [showLangPicker, setShowLangPicker] = useState(false)
   const [profilePic, setProfilePic] = useState(() => localStorage.getItem('cv_profile_picture') || null)

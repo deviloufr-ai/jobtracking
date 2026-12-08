@@ -17,7 +17,7 @@ export function useBatchCVGeneration({ onUpdateJob, t = (k) => k }) {
   const [batchError, setBatchError] = useState(null)
   const cancelRef = useRef(false)
 
-  const run = async ({ targets = [], baseCV, language = 'auto', template = 'standard', skillsMode = 'none' }) => {
+  const run = async ({ targets = [], baseCV, language = 'auto', template = 'minimal', skillsMode = 'none' }) => {
     if (!baseCV || targets.length === 0) return
 
     setRunning(true)
