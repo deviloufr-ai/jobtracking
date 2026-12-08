@@ -31,7 +31,8 @@
   // Elements are addressed `[<frameId>:<n>]`. The 150 cap is ranked across ALL frames
   // (form controls, then buttons, then links) so frame 0's nav can't crowd out an
   // embedded iframe form; kept elements print grouped by frame in their own order.
-  const roleRank = (e) => (e.role === 'link' ? 2 : e.role === 'button' ? 1 : 0)
+  // Open dropdown options rank after buttons: a 250-country list must not crowd out the form.
+  const roleRank = (e) => ({ link: 3, option: 2, button: 1 }[e.role] || 0)
   function serializeSnapshot(frames) {
     const lines = []
     const all = (frames || []).flatMap(f => f.elements || [])
@@ -62,6 +63,7 @@
     tool('select', 'Pick an option of a select/combobox by its visible text.', { id: idProp, option: { type: 'string' } }),
     tool('check', 'Set a checkbox to value.', { id: idProp, value: { type: 'boolean' } }),
     tool('upload_cv', "Attach the candidate's CV PDF to a file input.", { id: idProp }),
+    tool('key', 'Press a key in the focused field (e.g. Enter to search a dropdown, Escape to close it, Backspace to remove a wrong chip).', { key: { type: 'string', enum: ['Enter', 'Escape', 'Tab', 'ArrowDown', 'ArrowUp', 'Backspace'] } }),
     tool('scroll', 'Scroll the page.', { direction: { type: 'string', enum: ['up', 'down'] } }),
     tool('wait', 'Wait for the page (max 5 s).', { seconds: { type: 'number', minimum: 0, maximum: 5 } }),
     tool('submit', 'Click the FINAL button that sends the application. Use it only once every required field is filled.', { id: idProp }),
@@ -149,6 +151,7 @@
       '- Cover letter field: use the letter below' + (r.letter ? '.' : ' — none is saved, so write a short honest one (≤150 words) from the CV and the job.'),
       '- Upload the CV with upload_cv on the resume/CV file input. Do not upload it as a cover letter.',
       '- Use submit (never click) on the final button that sends the application, once all required fields are filled. Then call done with the confirmation text the page shows. Never call done before a submit.',
+      '- Searchable dropdowns (a "Search"/"Rechercher" field, Workday "prompt" lists): if a WRONG value is already selected, remove it first (click its ×). Then type the value (e.g. "France"), press Enter if no options appear, and click the matching `option` element. Never keep a wrong value — e.g. a phone country code must match the candidate’s country.',
       '- If the page shows an "Apply" button that opens the form, click it.',
       '',
       `JOB: ${r.position || ''} at ${r.company || ''}`,

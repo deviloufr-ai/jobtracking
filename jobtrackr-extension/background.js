@@ -453,6 +453,16 @@ async function submitCountdown(tabId, company) {
 async function executeAgentAction(tabId, frames, call, request, apiKey, deadline, filledCount) {
   const { name, input } = call
   if (name === 'wait') { await sleep(Math.min(5, Math.max(0, Number(input.seconds) || 1)) * 1000); return { ok: true } }
+  if (name === 'key') {
+    const K = { Enter: 13, Escape: 27, Tab: 9, ArrowDown: 40, ArrowUp: 38, Backspace: 8 }
+    const code = K[input.key]
+    if (!code) return { ok: false, error: `unsupported key ${input.key}` }
+    const ev = { key: input.key, code: input.key, windowsVirtualKeyCode: code, ...(input.key === 'Enter' && { text: '\r' }) }
+    await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...ev })
+    if (ev.text) await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'char', ...ev })
+    await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...ev })
+    return { ok: true }
+  }
   if (name === 'scroll') return frameMsg(tabId, 0, { type: 'AGENT_ACT', action: 'scroll', value: input.direction === 'up' ? 'up' : 'down' })
   const m = /^(\d+):(\d+)$/.exec(String(input.id || ''))
   const frame = m && frames.find(f => f.frameId === Number(m[1]))

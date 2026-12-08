@@ -162,8 +162,16 @@ describe('JTAgent agent-loop helpers', () => {
     expect(buildAgentSystem({ company: 'A' }, null, null)).toContain('missing_info')
   })
 
+  it('a long open dropdown never crowds form controls or buttons out of the 150 cap', () => {
+    const options = Array.from({ length: 250 }, (_, i) => ({ n: i, role: 'option', label: `Pays ${i}` }))
+    const out = globalThis.JTAgent.serializeSnapshot([{ frameId: 0, elements: [...options, { n: 250, role: 'textbox', label: 'Téléphone' }, { n: 251, role: 'button', label: 'Suivant' }] }])
+    expect(out).toContain('"Téléphone"')
+    expect(out).toContain('"Suivant"')
+    expect(out).toContain('[0:0] option "Pays 0"')
+  })
+
   it('AGENT_TOOLS declares every action', () => {
-    expect(AGENT_TOOLS.map(t => t.name)).toEqual(['click', 'type', 'select', 'check', 'upload_cv', 'scroll', 'wait', 'submit', 'done', 'blocked'])
+    expect(AGENT_TOOLS.map(t => t.name)).toEqual(['click', 'type', 'select', 'check', 'upload_cv', 'key', 'scroll', 'wait', 'submit', 'done', 'blocked'])
     expect(AGENT_TOOLS.find(t => t.name === 'blocked').input_schema.properties.reason.enum).toContain('cancelled')
   })
 

@@ -219,7 +219,7 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
   each result first and deletes it **only on ack**; unacked results expire after 7 days. The app dedupes
   replays (`classifyApplyResult`: wait / apply / ack).
 - **Agent loop** (`background.js` + `agent-core.js`): snapshot all frames -> Claude picks ONE tool -> executed with
-  trusted CDP input (`chrome.debugger`, focus emulation on). Limits: 40 steps, 6 min total (tab load included;
+  trusted CDP input (`chrome.debugger`, focus emulation on). The snapshot includes open dropdown `[role="option"]` items (ranked after buttons in the 150 cap) and a `key` tool (Enter/Escape/Tab/arrows/Backspace) so Workday-style searchable lists can be typed, searched and picked. Limits: 40 steps, 6 min total (tab load included;
   every CDP / attach / countdown script call is time-bounded, past the deadline → `failed: timeout`), "stuck" after
   the same action 3x. Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.
 - **What counts as sent** (`countsAsSubmit`) — the `submit` tool, or a send-like click made after at least one

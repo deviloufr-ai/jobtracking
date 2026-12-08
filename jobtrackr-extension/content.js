@@ -2218,7 +2218,8 @@ if (window === window.top) browser.runtime.sendMessage({ type: 'GET_APP_URL' }).
 // snapshot and is stamped as data-jt-n; lookups go through jtAgentEls so elements
 // inside shadow roots resolve too. Clicks/typing are CDP (background) via AGENT_RECT.
 // ─────────────────────────────────────────────────────────────────────────────
-const JT_AGENT_SEL = JT_FIELD_SEL + ', button, a[href], [role="button"], [role="link"]'
+// [role="option"]: custom dropdown lists (Workday, react-select…) — the agent must see them to click one.
+const JT_AGENT_SEL = JT_FIELD_SEL + ', button, a[href], [role="button"], [role="link"], [role="option"]'
 let jtAgentEls = []
 
 function jtAgentRole(el) {
@@ -2227,6 +2228,7 @@ function jtAgentRole(el) {
   const aria = el.getAttribute('role')
   if (t === 'hidden') return null
   if (tag === 'select') return 'select'
+  if (aria === 'option') return 'option'
   if (aria === 'button' || tag === 'button' || ['submit', 'button', 'reset', 'image'].includes(t)) return 'button'
   if (aria === 'link' || tag === 'a') return 'link'
   if (['checkbox', 'radio', 'file', 'password'].includes(t)) return t
@@ -2255,7 +2257,7 @@ function jtAgentRectOf(el) {
 
 function jtAgentLabel(el, role) {
   const clip = (s) => (s || '').toString().replace(/\s+/g, ' ').trim().slice(0, 120)
-  if (role === 'button' || role === 'link') return clip(el.getAttribute('aria-label') || el.innerText || el.value || el.title)
+  if (role === 'button' || role === 'link' || role === 'option') return clip(el.getAttribute('aria-label') || el.innerText || el.value || el.title)
   let label = resolveLabel(el) || el.placeholder || el.name || ''
   if (role === 'radio') { const g = resolveGroupLabel([el]); if (g && g !== label) label = `${g}: ${label}` }
   return clip(label)
@@ -2263,6 +2265,7 @@ function jtAgentLabel(el, role) {
 
 function jtAgentValue(el, role) {
   if (role === 'password' || role === 'button' || role === 'link') return ''  // never expose a password
+  if (role === 'option') return el.getAttribute('aria-selected') === 'true' ? 'selected' : ''
   if (role === 'checkbox' || role === 'radio') return el.checked ? 'checked' : ''
   if (role === 'file') return [...(el.files || [])].map(f => f.name).join(', ')
   if (role === 'select') { const o = el.selectedOptions?.[0]; return o && o.value !== '' ? (o.textContent || '').trim() : '' }

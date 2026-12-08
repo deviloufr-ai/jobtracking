@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SmartJobTracker",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "description": "Ajoute une offre d'emploi à SmartJobTracker en 1 clic + Autofill IA des formulaires de candidature",
   "icons": {
     "48": "icon48.png",
