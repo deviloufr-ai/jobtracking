@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { scorePatchFromExtension } from '../utils/scoreMatch'
 
 // updateJob (optional): when an import matches an already-tracked job that has
@@ -6,8 +6,21 @@ import { scorePatchFromExtension } from '../utils/scoreMatch'
 // import being dropped as a duplicate — otherwise a job first saved without a JD
 // (e.g. WTTJ, which the server-side /api/fetch-jd can't read: HTTP 202 bot wall)
 // could never get one from the extension.
-export function useExtensionImport(addJob, showToast, findDuplicate, updateJob) {
+// ready: jobs loaded. Importing before that ran with an empty duplicate list and an
+// addJob whose setJobs the initial IndexedDB load then overwrote.
+export function useExtensionImport(addJob, showToast, findDuplicate, updateJob, ready = true) {
+  const doneRef = useRef(false)
   useEffect(() => {
+    if (!ready || doneRef.current) return
+    doneRef.current = true
+    // The add-on's content script (document_idle) can still be loading when this runs:
+    // re-ask every 500 ms until answered (stop()) or the caller's timeout.
+    const ask = (name, detail) => {
+      const send = () => window.dispatchEvent(new CustomEvent(name, { detail }))
+      send()
+      const t = setInterval(send, 500)
+      return () => clearInterval(t)
+    }
     // Returns true when the existing job was missing a JD and got this one.
     const backfillJd = (existing, jd) => {
       const text = (jd || '').trim()
@@ -48,7 +61,9 @@ export function useExtensionImport(addJob, showToast, findDuplicate, updateJob) 
           return
         }
         if (data.jdKey === jdKey) {
+          if (responseReceived) return
           responseReceived = true
+          stopAsking()
           window.removeEventListener('jobtrackr-jd-response', handleJdResponse)
           // `score` rides along when the pill/popup already scored this posting
           // (older add-on builds send only the text).
@@ -57,15 +72,16 @@ export function useExtensionImport(addJob, showToast, findDuplicate, updateJob) 
       }
 
       window.addEventListener('jobtrackr-jd-response', handleJdResponse)
-      window.dispatchEvent(new CustomEvent('jobtrackr-jd-request', { detail: { jdKey } }))
+      const stopAsking = ask('jobtrackr-jd-request', { jdKey })
 
-      // Timeout fallback: if extension doesn't respond in 3 seconds, proceed without JD
+      // Timeout fallback: if extension doesn't respond in 6 seconds, proceed without JD
       setTimeout(() => {
+        stopAsking()
         if (!responseReceived) {
           window.removeEventListener('jobtrackr-jd-response', handleJdResponse)
           createJob('')
         }
-      }, 3000)
+      }, 6000)
     } else {
       // Use JD from URL param if no jdKey (backward compatibility)
       createJob(jdFromUrl)
@@ -82,22 +98,24 @@ export function useExtensionImport(addJob, showToast, findDuplicate, updateJob) 
         } catch (err) {
           return
         }
-        if (data.batchKey !== batchKey) return
+        if (data.batchKey !== batchKey || responseReceived) return
         responseReceived = true
+        stopAsking()
         window.removeEventListener('jobtrackr-batch-response', handleBatchResponse)
         importBatch(Array.isArray(data.jobs) ? data.jobs : [])
       }
 
       window.addEventListener('jobtrackr-batch-response', handleBatchResponse)
-      window.dispatchEvent(new CustomEvent('jobtrackr-batch-request', { detail: { batchKey } }))
+      const stopAsking = ask('jobtrackr-batch-request', { batchKey })
 
       // Timeout fallback: if the extension doesn't answer, just clear the URL.
       setTimeout(() => {
+        stopAsking()
         if (!responseReceived) {
           window.removeEventListener('jobtrackr-batch-response', handleBatchResponse)
           window.history.replaceState({}, '', window.location.pathname)
         }
-      }, 4000)
+      }, 8000)
 
       function importBatch(jobs) {
         let added = 0
@@ -177,5 +195,5 @@ export function useExtensionImport(addJob, showToast, findDuplicate, updateJob) 
       if (showToast) showToast(`✅ ${company} importé depuis l'extension !`)
       window.history.replaceState({}, '', window.location.pathname)
     }
-  }, []) // eslint-disable-line
+  }, [ready]) // eslint-disable-line
 }
