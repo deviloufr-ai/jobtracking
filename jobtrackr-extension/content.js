@@ -2129,8 +2129,17 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // SECTION 7 : Request JD from storage (via custom events)
 // The app sends 'jobtrackr-jd-request' event with jdKey, we respond with data
 // ─────────────────────────────────────────────────────────────────────────────
+// Chrome hands an isolated-world content script a page CustomEvent's object detail
+// as null (Firefox passes it through), so the key is also read from the app URL,
+// which carries it (?jdKey= / ?batchKey=) until the app clears it after the reply.
+function jtRequestKey(e, name) {
+  let d = e.detail
+  if (typeof d === 'string') { try { d = JSON.parse(d) } catch { d = null } }
+  return d?.[name] || new URLSearchParams(location.search).get(name) || ''
+}
+
 window.addEventListener('jobtrackr-jd-request', async (e) => {
-  const jdKey = e.detail?.jdKey
+  const jdKey = jtRequestKey(e, 'jdKey')
   if (!jdKey) return
   try {
     const result = await browser.runtime.sendMessage({ type: 'LOAD_JD', key: jdKey })
@@ -2145,7 +2154,7 @@ window.addEventListener('jobtrackr-jd-request', async (e) => {
 // ?addBatch=1 (from the listing-scan "Ajouter la sélection"); we return the array
 // of selected jobs stored under that key. Mirrors the JD bridge above.
 window.addEventListener('jobtrackr-batch-request', async (e) => {
-  const batchKey = e.detail?.batchKey
+  const batchKey = jtRequestKey(e, 'batchKey')
   if (!batchKey) return
   try {
     const result = await browser.runtime.sendMessage({ type: 'LOAD_BATCH', key: batchKey })
