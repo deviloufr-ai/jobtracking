@@ -570,7 +570,14 @@ async function runAutoApply(request) {
       }
       if (call.name === 'blocked') { result = { status: 'blocked', reason: call.input.reason || 'unknown', details: clip(call.input.details) }; break }
       actions.push({ name: call.name, id: call.input.id })
-      if (JT.isStuck(actions)) { result = { status: 'failed', reason: 'stuck', details: `${call.name} ${call.input.id}` }; break }
+      if (JT.isStuck(actions)) {
+        // Name the element and page so a stuck run can be diagnosed from the candidature alone.
+        const [, f, n] = /^(\d+):(\d+)$/.exec(String(call.input.id || '')) || []
+        const el = frames.find(fr => fr.frameId === Number(f))?.elements.find(e => e.n === Number(n))
+        const url = await chrome.tabs.get(tabId).then(t => t.url, () => '')
+        result = { status: 'failed', reason: 'stuck', details: clip(`${call.name} ${call.input.id} "${el?.label || '?'}" on ${url}`) }
+        break
+      }
 
       const out = await executeAgentAction(tabId, frames, call, request, apiKey, deadline, filled).catch(e => ({ ok: false, error: e.message }))
       if (out?.cancelled) { result = { status: 'blocked', reason: 'cancelled' }; break }
