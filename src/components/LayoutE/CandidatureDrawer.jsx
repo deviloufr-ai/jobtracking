@@ -134,7 +134,7 @@ function AutoApplyButton({ job, onUpdateJob, t }) {
       <span className="inline-flex flex-col">
         <span className={`${btn} opacity-70`}>⏳ {t('drawer.autoApplyRunning')}</span>
         <span className="text-xs text-gray-500 mt-1">
-          {step ? t('drawer.autoApplyStep').replace('{n}', step.step).replace('{action}', step.action) : t('drawer.autoApplyPreparing')} · {since}
+          {step?.action === 'pause' ? t('drawer.autoApplyPaused') : step ? t('drawer.autoApplyStep').replace('{n}', step.step).replace('{action}', step.action) : t('drawer.autoApplyPreparing')} · {since}
         </span>
       </span>
     )

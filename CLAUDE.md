@@ -221,7 +221,11 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
 - **Agent loop** (`background.js` + `agent-core.js`): snapshot all frames -> Claude picks ONE tool -> executed with
   trusted CDP input (`chrome.debugger`, focus emulation on). The snapshot includes open dropdown `[role="option"]` items (ranked after buttons in the 150 cap) and a `key` tool (Enter/Escape/Tab/arrows/Backspace) so Workday-style searchable lists can be typed, searched and picked. Limits: 40 steps, 6 min total (tab load included;
   every CDP / attach / countdown script call is time-bounded, past the deadline → `failed: timeout`), "stuck" after
-  the same action 3x. Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.
+  the same action 3x. **Stuck or `blocked` (except `closed`) pauses instead of ending** (add-on >= 1.8.4, `waitForUser`):
+  the tab is brought forward with a "Continuer / Abandonner" overlay, the user fixes the page by hand, and Continuer
+  resumes the loop (the model is told the user intervened; stuck counter reset). Pauses extend the deadline but are
+  capped at 6 min in total (6 + 6 + CV prep) (`AGENT_MAX_PAUSE_MS`), so a run ends before the app's 15-min stale rule; the drawer shows
+  the pause (`progress.action === 'pause'`). Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.
 - **What counts as sent** (`countsAsSubmit`) — the `submit` tool, or a send-like click made after at least one
   successful type/select/check/upload_cv. The posting's opener ("Postuler", "Easy Apply") still gets the countdown
   but never sets `afterSubmit`.

@@ -188,6 +188,7 @@ export const fr = {
     autoApplyRunning: 'Envoi automatique en cours…',
     autoApplyStep: 'Étape {n}/40 — {action}',
     autoApplyPreparing: 'Préparation du CV / lecture de l’offre',
+    autoApplyPaused: 'Bloqué — à vous de débloquer l’onglet, puis « Continuer »',
     autoApplyLast: 'Dernier essai : {status} ({reason})',
     starPrep: 'Préparation STAR',
     draftEmail: 'Rédiger un email',

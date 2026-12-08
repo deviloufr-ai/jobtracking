@@ -448,6 +448,49 @@ async function submitCountdown(tabId, company) {
   return true
 }
 
+// Stuck / blocked: bring the tab forward and let the user fix the page, then resume.
+// 'continue' | 'abort' | 'timeout'. The overlay is re-injected after a navigation the user makes.
+// Total pause budget is capped so the run ends before the app's 15-min stale-claim rule.
+const AGENT_MAX_PAUSE_MS = 6 * 60 * 1000
+async function waitForUser(tabId, label, maxMs) {
+  const run = (func, args = []) => withTimeout(chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func, args }), 5000).then(r => r?.[0]?.result)
+  const show = () => run((text) => {
+    if (globalThis.__jtUserChoice) return globalThis.__jtUserChoice
+    if (document.getElementById('jt-agent-pause')) return 'wait'
+    const box = document.createElement('div')
+    box.id = 'jt-agent-pause' // jt- prefix: the agent snapshot ignores it
+    box.setAttribute('role', 'alertdialog')
+    box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;max-width:380px;background:#111827;color:#fff;font:14px/1.4 system-ui,sans-serif;padding:12px 16px;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.3);display:flex;flex-direction:column;gap:10px'
+    const msg = document.createElement('span')
+    msg.textContent = text
+    const row = document.createElement('div')
+    row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end'
+    const mk = (label, choice, primary) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = label
+      b.style.cssText = `border:0;border-radius:6px;padding:6px 12px;font-weight:600;cursor:pointer;${primary ? 'background:#2563eb;color:#fff' : 'background:#fff;color:#111827'}`
+      b.addEventListener('click', () => { globalThis.__jtUserChoice = choice; box.remove() })
+      return b
+    }
+    row.append(mk('Abandonner', 'abort'), mk('Continuer', 'continue', true))
+    box.append(msg, row)
+    document.documentElement.appendChild(box)
+    return 'wait'
+  }, [label]).catch(() => 'wait') // mid-navigation: retry next tick
+  await run(() => { delete globalThis.__jtUserChoice }).catch(() => {})
+  const tab = await chrome.tabs.update(tabId, { active: true }).catch(() => null)
+  if (tab) chrome.windows.update(tab.windowId, { focused: true }).catch(() => {})
+  const end = Date.now() + maxMs
+  while (Date.now() < end) {
+    const state = await show()
+    if (state === 'continue' || state === 'abort') return state
+    await sleep(1000)
+  }
+  await run(() => document.getElementById('jt-agent-pause')?.remove()).catch(() => {})
+  return 'timeout'
+}
+
 // Runs one tool call. Returns the tool_result payload ({ ok, error?, submitted? }),
 // { cancelled: true } (Annuler) or { timeout: true } (no time left for the countdown).
 async function executeAgentAction(tabId, frames, call, request, apiKey, deadline, filledCount) {
@@ -506,8 +549,8 @@ const clip = (s, n = 300) => String(s || '').slice(0, n)
 async function runAutoApply(request) {
   const { jobId, company } = request
   const JT = globalThis.JTAgent
-  const deadline = Date.now() + AGENT_MAX_MS // the 6 min include tab load and every step
-  let result = null, tabId = null, attached = false, userDetached = false, tabClosed = false, submitted = false, stepCount = 0, filled = 0
+  let deadline = Date.now() + AGENT_MAX_MS // the 6 min include tab load and every step (pauses for the user extend it)
+  let result = null, tabId = null, attached = false, userDetached = false, tabClosed = false, submitted = false, stepCount = 0, filled = 0, pausedMs = 0
   // Keeps the MV3 worker alive, but never long past the deadline (a hang must not pin it forever).
   const keepalive = setInterval(() => { if (Date.now() < deadline + 60000) chrome.runtime.getPlatformInfo(() => {}) }, 20000)
   const onDetach = (src, reason) => { if (src.tabId === tabId) { attached = false; if (reason === 'canceled_by_user') userDetached = true } }
@@ -568,15 +611,30 @@ async function runAutoApply(request) {
         result = submitted ? { status: 'submitted', evidence: clip(call.input.evidence) } : { status: 'failed', reason: 'no_submit', details: clip(call.input.evidence) }
         break
       }
-      if (call.name === 'blocked') { result = { status: 'blocked', reason: call.input.reason || 'unknown', details: clip(call.input.details) }; break }
-      actions.push({ name: call.name, id: call.input.id })
-      if (JT.isStuck(actions)) {
+      if (call.name !== 'blocked') actions.push({ name: call.name, id: call.input.id })
+      const stuck = call.name !== 'blocked' && JT.isStuck(actions)
+      if (call.name === 'blocked' || stuck) {
+        const reason = stuck ? 'stuck' : (call.input.reason || 'unknown')
         // Name the element and page so a stuck run can be diagnosed from the candidature alone.
         const [, f, n] = /^(\d+):(\d+)$/.exec(String(call.input.id || '')) || []
         const el = frames.find(fr => fr.frameId === Number(f))?.elements.find(e => e.n === Number(n))
         const url = await chrome.tabs.get(tabId).then(t => t.url, () => '')
-        result = { status: 'failed', reason: 'stuck', details: clip(`${call.name} ${call.input.id} "${el?.label || '?'}" on ${url}`) }
-        break
+        const details = clip(stuck ? `${call.name} ${call.input.id} "${el?.label || '?'}" on ${url}` : call.input.details)
+        const stop = { status: stuck ? 'failed' : 'blocked', reason, details }
+        // A closed posting or a cancel has nothing to fix by hand; anything else: hand over, then resume.
+        const budget = AGENT_MAX_PAUSE_MS - pausedMs
+        if (reason === 'closed' || reason === 'cancelled' || budget < 30000) { result = stop; break }
+        sendToAppTabs({ type: 'APPLY_PROGRESS', progress: { jobId, step, action: 'pause' } }).catch(() => {})
+        const t0 = Date.now()
+        const choice = await waitForUser(tabId, `SmartJobTracker : je suis bloqué${details ? ` (${details.slice(0, 120)})` : ''}. Débloquez la page à la main, puis cliquez Continuer.`, budget)
+        pausedMs += Date.now() - t0
+        deadline += Date.now() - t0 // the pause does not eat the agent's own time
+        if (stopped()) { result = stopped(); break }
+        if (choice !== 'continue') { result = choice === 'abort' ? { status: 'blocked', reason: 'cancelled', details } : stop; break }
+        actions.length = 0
+        steps.push({ toolUseId: call.id, name: call.name, input: call.input, result: { ok: false, error: `${stuck ? 'You repeated this action with no effect.' : 'You reported being blocked.'} The user has now fixed the page by hand and asked you to continue: re-read the snapshot and carry on from where the page is now.` } })
+        await settleTab(tabId)
+        continue
       }
 
       const out = await executeAgentAction(tabId, frames, call, request, apiKey, deadline, filled).catch(e => ({ ok: false, error: e.message }))
