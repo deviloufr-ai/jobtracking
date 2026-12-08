@@ -38,7 +38,7 @@ $dist = "dist-chrome"
 Remove-Item -Recurse -Force $dist -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $dist | Out-Null
 # Shared runtime files (note: supabase.js is intentionally omitted — it is unused)
-Copy-Item background.js,content.js,popup.js,popup.html,sync.js,browser-polyfill.js,icon48.png,icon96.png $dist
+Copy-Item background.js,agent-core.js,content.js,popup.js,popup.html,sync.js,browser-polyfill.js,icon48.png,icon96.png $dist
 Copy-Item -Recurse icons $dist
 # MV3 manifest, renamed
 Copy-Item manifest.chrome.json "$dist/manifest.json"
