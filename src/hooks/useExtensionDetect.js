@@ -1,23 +1,36 @@
 import { useState, useEffect } from 'react'
 
-// Custom hook to detect if SmartJobTracker Firefox extension is installed
+// Custom hook to detect if the SmartJobTracker browser extension is installed.
+// The add-on's content script runs at document_idle, often AFTER this effect: so a
+// "not found" after 800 ms is provisional — it keeps listening (attribute + pong,
+// re-pinging for 10 s) and flips to true when the add-on shows up. A permanent
+// false here hid the add-on from the auto-apply runner on Chrome.
 export function useExtensionDetect() {
   const [installed, setInstalled] = useState(null) // null = checking, true/false = result
 
   useEffect(() => {
-    // Method 1: extension sets data-jobtrackr-ext on <html>
-    if (document.documentElement.hasAttribute('data-jobtrackr-ext')) {
+    const root = document.documentElement
+    if (root.hasAttribute('data-jobtrackr-ext')) {
       setInstalled(true)
       return
     }
 
-    // Method 2: ping via custom event
-    const timeout = setTimeout(() => setInstalled(false), 800)
-    const handler = () => { clearTimeout(timeout); setInstalled(true) }
-    window.addEventListener('jobtrackr-ext-pong', handler, { once: true })
-    window.dispatchEvent(new CustomEvent('jobtrackr-ext-ping'))
+    const found = () => { cleanup(); setInstalled(true) }
+    const timeout = setTimeout(() => setInstalled(v => v ?? false), 800)
+    const observer = new MutationObserver(() => { if (root.hasAttribute('data-jobtrackr-ext')) found() })
+    observer.observe(root, { attributes: true, attributeFilter: ['data-jobtrackr-ext'] })
+    window.addEventListener('jobtrackr-ext-pong', found)
+    const ping = () => window.dispatchEvent(new CustomEvent('jobtrackr-ext-ping'))
+    const pinger = setInterval(ping, 1000)
+    const stopPinging = setTimeout(() => clearInterval(pinger), 10000)
+    ping()
 
-    return () => { clearTimeout(timeout); window.removeEventListener('jobtrackr-ext-pong', handler) }
+    function cleanup() {
+      clearTimeout(timeout); clearTimeout(stopPinging); clearInterval(pinger)
+      observer.disconnect()
+      window.removeEventListener('jobtrackr-ext-pong', found)
+    }
+    return cleanup
   }, [])
 
   return installed
