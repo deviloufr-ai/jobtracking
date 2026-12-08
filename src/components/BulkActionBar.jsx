@@ -10,6 +10,7 @@ export default function BulkActionBar({
   count = 0,
   allFavorite = false,
   onGenerateCVs,
+  onAutoApply,
   onSetStatus,
   onArchive,
   onToggleFavorite,
@@ -52,6 +53,13 @@ export default function BulkActionBar({
         <button onClick={onGenerateCVs} className={`${btn} text-indigo-700 hover:bg-indigo-50`}>
           <span>✨</span>{t('bulkBar.generateCVs')}
         </button>
+
+        {/* Auto-apply the selection (add-on agent) */}
+        {onAutoApply && (
+          <button onClick={onAutoApply} className={`${btn} text-emerald-700 hover:bg-emerald-50`}>
+            <span>🤖</span>{t('bulkBar.autoApply')}
+          </button>
+        )}
 
         {/* Status menu */}
         <div className="relative" ref={statusRef}>

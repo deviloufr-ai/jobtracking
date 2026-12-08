@@ -193,8 +193,9 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
   >= 1.8.0 (`addonSupportsAutoApply`: `data-jobtrackr-ext` version, not Firefox — an old/Firefox add-on never
   answers, so no CV is tailored for it). The toggle can outlive a removed key, so `useAutoApply` re-checks all
   three every run. Shared trial / Gemini / OpenAI never run it.
-- **Eligibility** (`autoApplyEligibility`, pure): `addedVia` is `manual` or `link` (never extension/import/Gmail),
-  created after the toggle (`createdAt`), has a `url`, status `todo`, no `autoApply` yet, < 10 sends today
+- **Eligibility** (`autoApplyEligibility`, pure): `addedVia` is `manual`, `link` or `extension` (add-on scan /
+  pill import; owner widened it 2026-12-08 — never Gmail/job search), created after the toggle (`createdAt`) —
+  OR `autoApplyRequestedAt` set by the bulk-bar "Candidater auto" action (any source, any age) — has a `url`, status `todo`, no `autoApply` yet, < 10 sends today
   (`AUTO_APPLY_DAILY_CAP`, local day), and no non-`todo` job of the same company (`distinctiveCompanyToken`) in the
   last 90 days. One job at a time, newest first. A job failing ONLY the 90-day company rule is written
   `autoApply: {status:'blocked', reason:'already_applied'}` (`alreadyAppliedPatches`; no status/history change) so
@@ -202,7 +203,7 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
 - **Claim** — `job.autoApply = {status:'running', deviceId, startedAt}`. A running claim older than 15 min is
   failed as `stale` (a late `submitted` still overrides it). A per-device localStorage lock
   (`jobtrackr_auto_apply_lock`) stops two tabs handing out jobs at once.
-- **Synced fields** — `autoApply`, `addedVia`, `createdAt` ride `jobs.extras` (`EXTRA_FIELDS`, no migration).
+- **Synced fields** — `autoApply`, `addedVia`, `createdAt`, `autoApplyRequestedAt` ride `jobs.extras` (`EXTRA_FIELDS`, no migration).
 - **Request** — the app fetches the JD, tailors a CV if `cvSaved` is missing, renders it to a PDF
   (`cvPdf.js` `cvPdfBlob`, also saved to disk), and sends CV data-URL + letter + salary
   (`profile.salaryExpectation`, raised to the job's `compensation` when that is higher in the same currency and period; no expectation → none sent) to the add-on. No JD → `blocked/no_jd`.

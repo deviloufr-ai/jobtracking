@@ -3,6 +3,7 @@ import { useJobs, getStatusLabel, historyEntryKey, isActiveInterview } from './h
 import { useExtensionImport } from './hooks/useExtensionImport'
 import { useExtensionDetect } from './hooks/useExtensionDetect'
 import { useAutoApply } from './hooks/useAutoApply'
+import { getAutoApplyEnabledAt } from './services/autoApply'
 import { useExtensionUpdate } from './hooks/useExtensionUpdate'
 import { EXTENSION_XPI_PATH } from './constants/extension'
 import { localDateISO } from './utils/localDate'
@@ -1024,6 +1025,15 @@ export default function App() {
     clearSelection()
     showToast(t('bulkBar.toastStatus').replace('{n}', n).replace('{status}', getStatusLabel(status, t)))
   }
+  // Queue the selection for the auto-apply runner: only open, linked, never-tried jobs.
+  const bulkAutoApply = () => {
+    if (!getAutoApplyEnabledAt()) { showToast(t('bulkBar.autoApplyOff')); return }
+    const at = new Date().toISOString()
+    const picked = selectedJobs.filter(j => j.status === 'todo' && j.url && !j.autoApply)
+    picked.forEach(j => updateJob(j.id, { autoApplyRequestedAt: at }))
+    clearSelection()
+    showToast(t('bulkBar.toastAutoApply').replace('{n}', picked.length))
+  }
   const bulkArchive = () => {
     const n = selectedJobIds.size
     selectedJobIds.forEach(id => updateStatus(id, 'archived'))
@@ -1960,6 +1970,7 @@ export default function App() {
           count={selectedJobIds.size}
           allFavorite={allSelectedFavorite}
           onGenerateCVs={() => setBulkCvOpen(true)}
+          onAutoApply={bulkAutoApply}
           onSetStatus={bulkSetStatus}
           onArchive={bulkArchive}
           onToggleFavorite={bulkToggleFavorite}

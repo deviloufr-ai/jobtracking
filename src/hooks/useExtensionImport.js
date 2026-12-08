@@ -143,7 +143,7 @@ export function useExtensionImport(addJob, showToast, findDuplicate, updateJob, 
           // Keep the listing-scan score the add-on already paid for (flagged
           // provisional: it only saw the card). useAutoScore leaves it alone
           // until a fuller JD changes the signature.
-          addJob({ ...job, ...(scorePatchFromExtension(job, j.score) || {}) })
+          addJob({ ...job, addedVia: 'extension', ...(scorePatchFromExtension(job, j.score) || {}) })
           added++
         }
         if (showToast) {
@@ -191,7 +191,7 @@ export function useExtensionImport(addJob, showToast, findDuplicate, updateJob, 
       }
 
       // Carry the score the add-on's pill/popup already computed on this JD.
-      addJob({ ...job, ...(scorePatchFromExtension(job, extScore) || {}) })
+      addJob({ ...job, addedVia: 'extension', ...(scorePatchFromExtension(job, extScore) || {}) })
       if (showToast) showToast(`✅ ${company} importé depuis l'extension !`)
       window.history.replaceState({}, '', window.location.pathname)
     }

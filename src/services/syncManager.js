@@ -29,7 +29,7 @@ export const EXTRA_FIELDS = [
   // keyed by round ({ screening, technical, … , general }). Rides jobs.extras.
   'interviewExamples',
   // auto-apply agent: result state, source tag (eligibility) and creation time.
-  'autoApply', 'addedVia', 'createdAt',
+  'autoApply', 'addedVia', 'createdAt', 'autoApplyRequestedAt',
   // mindMap: the interview memory map (themes → keywords → stories/questions/cues).
   // A reset writes {} (not null) so the union write actually clears it server-side.
   'mindMap',

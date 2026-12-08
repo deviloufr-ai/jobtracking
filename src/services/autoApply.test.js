@@ -28,6 +28,12 @@ describe('autoApplyEligibility', () => {
     expect(check(job({ status: 'sent' })).reason).toBe('status')
     expect(check(job({ autoApply: { status: 'blocked' } })).reason).toBe('done')
   })
+  it('accepts add-on imports, and a by-hand request of any source or age', () => {
+    expect(check(job({ addedVia: 'extension' })).ok).toBe(true)
+    const asked = { autoApplyRequestedAt: now.toISOString() }
+    expect(check(job({ addedVia: undefined, createdAt: '2026-11-20T00:00:00', ...asked })).ok).toBe(true)
+    expect(check(job({ status: 'sent', ...asked })).reason).toBe('status')
+  })
   it('falls back to updated_at then date for age', () => {
     expect(check(job({ createdAt: undefined, updated_at: '2026-11-01T00:00:00Z' })).reason).toBe('old')
     expect(check(job({ createdAt: undefined, date: '2026-11-01' })).reason).toBe('old')

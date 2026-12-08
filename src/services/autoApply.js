@@ -29,9 +29,12 @@ function appliedRecently(job, other, now) {
 
 export function autoApplyEligibility(job, { enabledAt, jobs, now }) {
   if (!enabledAt) return { ok: false, reason: 'disabled' }
-  if (job.addedVia !== 'manual' && job.addedVia !== 'link') return { ok: false, reason: 'source' }
-  const created = new Date(job.createdAt || job.updated_at || job.date)
-  if (!(created >= new Date(enabledAt))) return { ok: false, reason: 'old' }
+  // autoApplyRequestedAt: the user picked this job by hand (bulk bar) — any source, any age.
+  if (!job.autoApplyRequestedAt) {
+    if (!['manual', 'link', 'extension'].includes(job.addedVia)) return { ok: false, reason: 'source' }
+    const created = new Date(job.createdAt || job.updated_at || job.date)
+    if (!(created >= new Date(enabledAt))) return { ok: false, reason: 'old' }
+  }
   if (!job.url) return { ok: false, reason: 'no_url' }
   if (job.status !== 'todo') return { ok: false, reason: 'status' }
   if (job.autoApply) return { ok: false, reason: 'done' }
