@@ -70,6 +70,12 @@ export function alreadyAppliedPatches(jobs, { enabledAt, now }) {
     .map(j => ({ id: j.id, patch: { autoApply: { status: 'blocked', reason: 'already_applied', finishedAt: now.toISOString() } } }))
 }
 
+// By-hand request (drawer button / bulk bar): an open, linked job never tried, or one
+// whose last try was blocked/failed (retry). Clearing autoApply re-opens it to the runner.
+export const canRequestAutoApply = (job) => job.status === 'todo' && !!job.url
+  && (!job.autoApply || ['blocked', 'failed'].includes(job.autoApply.status))
+export const autoApplyRequestPatch = (now) => ({ autoApplyRequestedAt: now.toISOString(), autoApply: null })
+
 const ENABLED_KEY = 'jobtrackr_auto_apply_enabled_at'
 export const getAutoApplyEnabledAt = () => localStorage.getItem(ENABLED_KEY)
 export function setAutoApplyEnabled(on) {

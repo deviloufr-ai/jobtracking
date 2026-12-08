@@ -195,7 +195,7 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
   three every run. Shared trial / Gemini / OpenAI never run it.
 - **Eligibility** (`autoApplyEligibility`, pure): `addedVia` is `manual`, `link` or `extension` (add-on scan /
   pill import; owner widened it 2026-12-08 — never Gmail/job search), created after the toggle (`createdAt`) —
-  OR `autoApplyRequestedAt` set by the bulk-bar "Candidater auto" action (any source, any age) — has a `url`, status `todo`, no `autoApply` yet, < 10 sends today
+  OR `autoApplyRequestedAt` set by the bulk-bar "Candidater auto" action or the drawer's "Postuler automatiquement" button (any source, any age; also clears a blocked/failed `autoApply` to retry — `autoApplyRequestPatch`) — has a `url`, status `todo`, no `autoApply` yet, < 10 sends today
   (`AUTO_APPLY_DAILY_CAP`, local day), and no non-`todo` job of the same company (`distinctiveCompanyToken`) in the
   last 90 days. One job at a time, newest first. A job failing ONLY the 90-day company rule is written
   `autoApply: {status:'blocked', reason:'already_applied'}` (`alreadyAppliedPatches`; no status/history change) so

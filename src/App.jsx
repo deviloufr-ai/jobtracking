@@ -3,7 +3,7 @@ import { useJobs, getStatusLabel, historyEntryKey, isActiveInterview } from './h
 import { useExtensionImport } from './hooks/useExtensionImport'
 import { useExtensionDetect } from './hooks/useExtensionDetect'
 import { useAutoApply } from './hooks/useAutoApply'
-import { getAutoApplyEnabledAt } from './services/autoApply'
+import { getAutoApplyEnabledAt, canRequestAutoApply, autoApplyRequestPatch } from './services/autoApply'
 import { useExtensionUpdate } from './hooks/useExtensionUpdate'
 import { EXTENSION_XPI_PATH } from './constants/extension'
 import { localDateISO } from './utils/localDate'
@@ -1028,9 +1028,9 @@ export default function App() {
   // Queue the selection for the auto-apply runner: only open, linked, never-tried jobs.
   const bulkAutoApply = () => {
     if (!getAutoApplyEnabledAt()) { showToast(t('bulkBar.autoApplyOff')); return }
-    const at = new Date().toISOString()
-    const picked = selectedJobs.filter(j => j.status === 'todo' && j.url && !j.autoApply)
-    picked.forEach(j => updateJob(j.id, { autoApplyRequestedAt: at }))
+    const at = new Date()
+    const picked = selectedJobs.filter(canRequestAutoApply)
+    picked.forEach(j => updateJob(j.id, autoApplyRequestPatch(at)))
     clearSelection()
     showToast(t('bulkBar.toastAutoApply').replace('{n}', picked.length))
   }

@@ -3,6 +3,7 @@ import {
   autoApplyEligibility, countSubmittedToday, isStaleClaim, applyResultPatch,
   nextAutoApplyJob, acceptsApplyResult, classifyApplyResult, tryAcquireApplyLock, releaseApplyLock,
   AUTO_APPLY_DAILY_CAP, addonSupportsAutoApply, alreadyAppliedPatches,
+  canRequestAutoApply, autoApplyRequestPatch,
 } from './autoApply'
 
 const now = new Date('2026-12-07T12:00:00')
@@ -27,6 +28,15 @@ describe('autoApplyEligibility', () => {
     expect(check(job({ url: '' })).reason).toBe('no_url')
     expect(check(job({ status: 'sent' })).reason).toBe('status')
     expect(check(job({ autoApply: { status: 'blocked' } })).reason).toBe('done')
+  })
+  it('lets a by-hand request retry a blocked/failed job, not a running or sent one', () => {
+    expect(canRequestAutoApply(job())).toBe(true)
+    expect(canRequestAutoApply(job({ autoApply: { status: 'blocked', reason: 'no_jd' } }))).toBe(true)
+    expect(canRequestAutoApply(job({ autoApply: { status: 'running' } }))).toBe(false)
+    expect(canRequestAutoApply(job({ status: 'sent' }))).toBe(false)
+    expect(canRequestAutoApply(job({ url: '' }))).toBe(false)
+    const retried = job({ addedVia: undefined, autoApply: { status: 'failed' }, ...autoApplyRequestPatch(now) })
+    expect(check(retried).ok).toBe(true)
   })
   it('accepts add-on imports, and a by-hand request of any source or age', () => {
     expect(check(job({ addedVia: 'extension' })).ok).toBe(true)

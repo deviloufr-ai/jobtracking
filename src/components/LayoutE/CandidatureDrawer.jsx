@@ -28,6 +28,7 @@ import { getCompanyAddress, setCompanyAddress } from '../../services/commuteStor
 import { searchCompanyAddress } from '../../services/googlePlaces'
 import { noteLines } from '../../utils/noteFormat'
 import { isCalendarConnected } from '../../services/calendar'
+import { getAutoApplyEnabledAt, canRequestAutoApply, autoApplyRequestPatch } from '../../services/autoApply'
 import { extractMeetingLink } from '../../services/enrichTimeline'
 import { parseAnalysisJson } from '../../services/rejectionAnalysis'
 import InterviewMindMap, { MindMapWorkspace } from '../InterviewMindMap'
@@ -108,6 +109,30 @@ function InterviewFeedback({ session, t = (k) => k }) {
       {fb.raw && <p className="text-xs text-gray-600 whitespace-pre-wrap">{fb.raw}</p>}
       {!hasDetail && <p className="text-xs text-gray-400 text-center">{t('drawer.noFeedback')}</p>}
     </div>
+  )
+}
+
+// "Postuler automatiquement" on a to-do candidature: queues it for the auto-apply
+// runner (useAutoApply) and shows where it stands — queued / running / blocked (retry).
+function AutoApplyButton({ job, onUpdateJob, t }) {
+  const [hint, setHint] = useState('')
+  const a = job.autoApply
+  if (a?.status === 'running') return <span className={`${btn} opacity-70`}>⏳ {t('drawer.autoApplyRunning')}</span>
+  if (job.status !== 'todo' || !job.url) return null
+  if (job.autoApplyRequestedAt && !a) return <span className={`${btn} opacity-70`}>🕒 {t('drawer.autoApplyQueued')}</span>
+  if (!canRequestAutoApply(job)) return null
+  const request = () => {
+    if (!getAutoApplyEnabledAt()) { setHint(t('bulkBar.autoApplyOff')); return }
+    onUpdateJob?.(job.id, autoApplyRequestPatch(new Date()))
+  }
+  return (
+    <span className="inline-flex flex-col">
+      <button className={`${btn} text-emerald-700 border-emerald-200 hover:bg-emerald-50`} onClick={request}>
+        🤖 {a ? t('drawer.autoApplyRetry') : t('drawer.autoApply')}
+      </button>
+      {a && <span className="text-xs text-gray-500 mt-1">{t('drawer.autoApplyLast').replace('{status}', a.status).replace('{reason}', a.reason || '—')}</span>}
+      {hint && <span className="text-xs text-amber-600 mt-1">{hint}</span>}
+    </span>
   )
 }
 
@@ -454,6 +479,7 @@ export default function CandidatureDrawer({
             )}
 
             <div className="flex gap-2 flex-wrap mt-6 pt-5 border-t border-gray-100">
+              <AutoApplyButton job={job} onUpdateJob={onUpdateJob} t={t} />
               <button className={btnP} onClick={() => onGenerateCV?.(job)}>{t('drawer.generateCV')}</button>
               <button className={btn} onClick={() => onSTAR?.(job)}>{t('drawer.starPrep')}</button>
               <button className={btn} onClick={() => onDraftEmail?.(job, 'relance')}>{t('drawer.draftEmail')}</button>
