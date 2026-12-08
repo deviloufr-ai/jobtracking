@@ -2250,6 +2250,33 @@ function jtAgentVisible(el) {
   return st.visibility !== 'hidden' && st.display !== 'none'
 }
 
+// Hidden behind a modal / overlay: a trusted click at its centre would land on whatever covers it,
+// so the agent clicks it again and again (Workday's "Start Your Application" box over "Apply").
+// Only a large fixed layer counts (backdrop / modal): a sticky header or cookie bar is not a cover,
+// since a click first scrolls the element to the centre. Off-screen elements are kept.
+function jtAgentCovered(el) {
+  const t = jtAgentTarget(el)
+  const r = t.getBoundingClientRect()
+  const x = r.x + r.width / 2, y = r.y + r.height / 2
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false
+  const top = t.getRootNode().elementFromPoint?.(x, y) || document.elementFromPoint(x, y)
+  if (!top || t.contains(top) || top.contains(t)) return false
+  for (let n = top; n && n !== document.documentElement; n = n.parentElement || n.getRootNode().host) {
+    if (n.contains(t)) return false // a shared ancestor (e.g. a label overlay inside the same widget)
+    if (getComputedStyle(n).position !== 'fixed') continue
+    const b = n.getBoundingClientRect()
+    if (b.width * b.height >= innerWidth * innerHeight * 0.5) return true
+  }
+  return false
+}
+
+// Text of an open dialog first: the page text is clipped, and a modal is usually appended last.
+function jtAgentDialogText() {
+  const d = [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')]
+    .find(e => !jtInOwnUi(e) && jtAgentVisible(e))
+  return d ? `OPEN DIALOG: ${(d.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 800)}\n---\n` : ''
+}
+
 function jtAgentRectOf(el) {
   const r = jtAgentTarget(el).getBoundingClientRect()
   return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }
@@ -2296,7 +2323,7 @@ function jtAgentSnapshot() {
     if (jtInOwnUi(el)) continue
     if (JT_CAPTCHA_RE.test((el.name || '') + ' ' + (el.id || ''))) continue
     const role = jtAgentRole(el)
-    if (!role || el.disabled || el.getAttribute('aria-disabled') === 'true' || !jtAgentVisible(el)) continue
+    if (!role || el.disabled || el.getAttribute('aria-disabled') === 'true' || !jtAgentVisible(el) || jtAgentCovered(el)) continue
     const n = jtAgentEls.push(el) - 1
     el.setAttribute('data-jt-n', String(n))
     elements.push({
@@ -2309,7 +2336,7 @@ function jtAgentSnapshot() {
       rect: jtAgentRectOf(el),
     })
   }
-  const text = (document.body?.innerText || '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim().slice(0, 3000)
+  const text = (jtAgentDialogText() + (document.body?.innerText || '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim()).slice(0, 3000)
   return { url: location.href, elements, text }
 }
 
