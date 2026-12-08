@@ -2180,7 +2180,8 @@ if (window === window.top) browser.runtime.sendMessage({ type: 'GET_APP_URL' }).
       const res = await browser.runtime.sendMessage({ type: 'AUTO_APPLY', request })
       if (!res?.accepted && res?.reason !== 'duplicate') jtEmit('jobtrackr-apply-result', { jobId: request.jobId, status: 'failed', reason: res?.reason || 'unsupported' })
     } catch {
-      jtEmit('jobtrackr-apply-result', { jobId: request.jobId, status: 'failed', reason: 'unsupported' })
+      // No runtime id = the add-on was reloaded/updated under this tab: only a tab reload reconnects it.
+      jtEmit('jobtrackr-apply-result', { jobId: request.jobId, status: 'failed', reason: globalThis.chrome?.runtime?.id ? 'unsupported' : 'addon_reloaded' })
     }
   })
 

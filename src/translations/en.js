@@ -188,6 +188,7 @@ export const en = {
     autoApplyRunning: 'Auto-applying…',
     autoApplyStep: 'Step {n}/40 — {action}',
     autoApplyPreparing: 'Preparing the CV / reading the posting',
+    autoApplyReloadTab: 'The add-on was reloaded: reload this tab (F5), then retry.',
     autoApplyPaused: 'Stuck — fix the tab by hand, then click “Continuer”',
     autoApplyLast: 'Last try: {status} ({reason})',
     starPrep: 'STAR prep',

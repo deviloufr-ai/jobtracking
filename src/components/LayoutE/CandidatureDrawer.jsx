@@ -151,7 +151,7 @@ function AutoApplyButton({ job, onUpdateJob, t }) {
       <button className={`${btn} text-emerald-700 border-emerald-200 hover:bg-emerald-50`} onClick={request}>
         🤖 {a ? t('drawer.autoApplyRetry') : t('drawer.autoApply')}
       </button>
-      {a && <span className="text-xs text-gray-500 mt-1">{t('drawer.autoApplyLast').replace('{status}', a.status).replace('{reason}', a.reason || '—')}{a.details && <span className="block break-all" title={a.details}>{a.details}</span>}</span>}
+      {a && <span className="text-xs text-gray-500 mt-1">{t('drawer.autoApplyLast').replace('{status}', a.status).replace('{reason}', a.reason || '—')}{a.details && <span className="block break-all" title={a.details}>{a.details}</span>}{(a.reason === 'unsupported' || a.reason === 'addon_reloaded') && <span className="block text-amber-600">{t('drawer.autoApplyReloadTab')}</span>}</span>}
       {hint && <span className="text-xs text-amber-600 mt-1">{hint}</span>}
     </span>
   )
