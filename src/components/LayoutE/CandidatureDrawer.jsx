@@ -116,8 +116,29 @@ function InterviewFeedback({ session, t = (k) => k }) {
 // runner (useAutoApply) and shows where it stands — queued / running / blocked (retry).
 function AutoApplyButton({ job, onUpdateJob, t }) {
   const [hint, setHint] = useState('')
+  const [step, setStep] = useState(null) // latest add-on progress for this job
   const a = job.autoApply
-  if (a?.status === 'running') return <span className={`${btn} opacity-70`}>⏳ {t('drawer.autoApplyRunning')}</span>
+  const running = a?.status === 'running'
+  useEffect(() => {
+    if (!running) return
+    const onProgress = (e) => {
+      let p; try { p = typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail } catch { return }
+      if (p?.jobId === job.id) setStep(p)
+    }
+    window.addEventListener('jobtrackr-apply-progress', onProgress)
+    return () => window.removeEventListener('jobtrackr-apply-progress', onProgress)
+  }, [running, job.id])
+  if (running) {
+    const since = new Date(a.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    return (
+      <span className="inline-flex flex-col">
+        <span className={`${btn} opacity-70`}>⏳ {t('drawer.autoApplyRunning')}</span>
+        <span className="text-xs text-gray-500 mt-1">
+          {step ? t('drawer.autoApplyStep').replace('{n}', step.step).replace('{action}', step.action) : t('drawer.autoApplyPreparing')} · {since}
+        </span>
+      </span>
+    )
+  }
   if (job.status !== 'todo' || !job.url) return null
   if (job.autoApplyRequestedAt && !a) return <span className={`${btn} opacity-70`}>🕒 {t('drawer.autoApplyQueued')}</span>
   if (!canRequestAutoApply(job)) return null

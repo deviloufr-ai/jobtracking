@@ -186,6 +186,8 @@ export const en = {
     autoApplyRetry: 'Retry auto-apply',
     autoApplyQueued: 'Queued for auto-apply',
     autoApplyRunning: 'Auto-applying…',
+    autoApplyStep: 'Step {n}/40 — {action}',
+    autoApplyPreparing: 'Preparing the CV / reading the posting',
     autoApplyLast: 'Last try: {status} ({reason})',
     starPrep: 'STAR prep',
     draftEmail: 'Draft email',
