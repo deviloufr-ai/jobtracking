@@ -2184,6 +2184,14 @@ if (window === window.top) browser.runtime.sendMessage({ type: 'GET_APP_URL' }).
     }
   })
 
+  window.addEventListener('jobtrackr-readjob-request', async (e) => {
+    const req = jtParse(e.detail)
+    if (!req?.reqId || !req.url) return
+    let res
+    try { res = await browser.runtime.sendMessage({ type: 'READ_JOB', url: req.url }) } catch { res = { error: 'unsupported' } }
+    jtEmit('jobtrackr-readjob-response', { reqId: req.reqId, ...(res || { error: 'failed' }) })
+  })
+
   window.addEventListener('jobtrackr-apply-results-request', async () => {
     try {
       const res = await browser.runtime.sendMessage({ type: 'GET_APPLY_RESULTS' })

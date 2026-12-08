@@ -27,6 +27,19 @@ function deviceId() {
   return id
 }
 
+// The add-on reads the posting in a background tab with the user's own session — for
+// sites that refuse our server (LinkedIn 429s /api/fetch-jd). Resolves null if no answer.
+function readJobViaAddon(url, ms = 60000) {
+  return new Promise((resolve) => {
+    const reqId = crypto.randomUUID()
+    const done = (v) => { clearTimeout(timer); window.removeEventListener('jobtrackr-readjob-response', onRes); resolve(v) }
+    const onRes = (e) => { const r = parseDetail(e.detail); if (r?.reqId === reqId) done(r.error ? null : r) }
+    const timer = setTimeout(() => done(null), ms)
+    window.addEventListener('jobtrackr-readjob-response', onRes)
+    window.dispatchEvent(new CustomEvent('jobtrackr-readjob-request', { detail: JSON.stringify({ reqId, url }) }))
+  })
+}
+
 const parseDetail = (d) => { try { return typeof d === 'string' ? JSON.parse(d) : d } catch { return null } }
 
 function resultMessage(company, { status, reason }) {
@@ -106,7 +119,7 @@ export function useAutoApply({ jobs, updateJob, pushNotif, extensionInstalled })
 
     const enabledAt = getAutoApplyEnabledAt()
     for (const { id, patch } of alreadyAppliedPatches(jobs, { enabledAt, now })) updateRef.current(id, patch)
-    const job = nextAutoApplyJob(jobs, { enabledAt, now })
+    let job = nextAutoApplyJob(jobs, { enabledAt, now })
     if (!job) return
     if (!tryAcquireApplyLock(job.id, now)) return // another tab on this device has a job out
     const autoApply = { status: 'running', deviceId: deviceId(), startedAt: now.toISOString() }
@@ -122,7 +135,12 @@ export function useAutoApply({ jobs, updateJob, pushNotif, extensionInstalled })
     }
 
     ;(async () => {
-      const jd = (await fetchJobDescription(job) || '').trim()
+      let jd = (await fetchJobDescription(job) || '').trim()
+      if (!job.jobDescription && (!jd || jd === (job.notes || '').trim())) {
+        const page = await readJobViaAddon(job.url)
+        if ((page?.description || '').trim().length > 200) jd = page.description.trim()
+        if (!job.company && page?.company) { job = { ...job, company: page.company }; updateRef.current(job.id, { company: page.company }) }
+      }
       if (!jd) return finish({ status: 'blocked', reason: 'no_jd' })
       // Persist a scraped JD like the auto-scorer does (not the notes fallback).
       const fetched = !job.jobDescription && jd !== (job.notes || '').trim()

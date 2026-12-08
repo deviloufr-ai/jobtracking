@@ -119,6 +119,29 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true
   }
 
+  // The app's server can't read some postings (LinkedIn 429s it): read the page in a
+  // background tab instead, with the user's own session. App origin only.
+  if (msg.type === 'READ_JOB') {
+    if (!globalThis.JTAgent) { sendResponse({ error: 'unsupported' }); return false }
+    ;(async () => {
+      if (!(await fromApp(sender))) return sendResponse({ error: 'forbidden' })
+      if (!/^https?:\/\//i.test(msg.url || '')) return sendResponse({ error: 'invalid' })
+      let tabId
+      try {
+        tabId = (await chrome.tabs.create({ url: msg.url, active: false })).id
+        await settleTab(tabId, 30000, 0)
+        await sleep(1500) // SPA postings render after load
+        const info = await frameMsg(tabId, 0, { type: 'GET_JOB_INFO' }, 20000)
+        sendResponse({ description: info?.description || '', company: info?.company || '', position: info?.position || '' })
+      } catch (err) {
+        sendResponse({ error: err?.message || 'failed' })
+      } finally {
+        if (tabId) chrome.tabs.remove(tabId).catch(() => {})
+      }
+    })()
+    return true
+  }
+
   if (msg.type === 'GET_APPLY_RESULTS') {
     if (!globalThis.JTAgent) { sendResponse({ results: [] }); return false }
     ;(async () => {

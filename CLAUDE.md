@@ -206,7 +206,7 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
 - **Synced fields** — `autoApply`, `addedVia`, `createdAt`, `autoApplyRequestedAt` ride `jobs.extras` (`EXTRA_FIELDS`, no migration).
 - **Request** — the app fetches the JD, tailors a CV if `cvSaved` is missing, renders it to a PDF
   (`cvPdf.js` `cvPdfBlob`, also saved to disk), and sends CV data-URL + letter + salary
-  (`profile.salaryExpectation`, raised to the job's `compensation` when that is higher in the same currency and period; no expectation → none sent) to the add-on. No JD → `blocked/no_jd`.
+  (`profile.salaryExpectation`, raised to the job's `compensation` when that is higher in the same currency and period; no expectation → none sent) to the add-on. When `/api/fetch-jd` gives nothing (LinkedIn 429s it), the app asks the add-on (>= 1.8.1) to read the posting in a background tab with the user's session (`jobtrackr-readjob-request` → background `READ_JOB` → `GET_JOB_INFO`, app origin only); that also fills an empty `company`. Still no JD → `blocked/no_jd`.
 - **Result** — `status` `submitted` | `blocked` | `failed` (+ `reason`). `submitted` → job `sent`, history note
   "Candidature envoyée automatiquement". **`afterSubmit: true`** = the send button was clicked but no confirmation
   was seen: still marked `sent` ("…(non confirmée)") and counted in the daily cap. Anything else leaves the job `todo`.
