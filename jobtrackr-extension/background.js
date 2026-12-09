@@ -481,14 +481,29 @@ async function waitForUser(tabId, label, maxMs) {
   await run(() => { delete globalThis.__jtUserChoice }).catch(() => {})
   const tab = await chrome.tabs.update(tabId, { active: true }).catch(() => null)
   if (tab) chrome.windows.update(tab.windowId, { focused: true }).catch(() => {})
-  const end = Date.now() + maxMs
-  while (Date.now() < end) {
-    const state = await show()
-    if (state === 'continue' || state === 'abort') return state
-    await sleep(1000)
+  // Windows/OS notification that stays until clicked: the tab alone is easy to miss in another window.
+  const nid = `jt-pause-${tabId}`
+  const onClick = (id) => {
+    if (id !== nid) return
+    chrome.tabs.update(tabId, { active: true }).then(t => chrome.windows.update(t.windowId, { focused: true })).catch(() => {})
   }
-  await run(() => document.getElementById('jt-agent-pause')?.remove()).catch(() => {})
-  return 'timeout'
+  chrome.notifications.onClicked.addListener(onClick)
+  try {
+    chrome.notifications.create(nid, { type: 'basic', iconUrl: 'icon48.png', title: 'SmartJobTracker — j’ai besoin de vous', message: label.replace(/^SmartJobTracker : /, ''), requireInteraction: true, priority: 2 }, () => void chrome.runtime.lastError)
+  } catch {}
+  try {
+    const end = Date.now() + maxMs
+    while (Date.now() < end) {
+      const state = await show()
+      if (state === 'continue' || state === 'abort') return state
+      await sleep(1000)
+    }
+    await run(() => document.getElementById('jt-agent-pause')?.remove()).catch(() => {})
+    return 'timeout'
+  } finally {
+    chrome.notifications.onClicked.removeListener(onClick)
+    chrome.notifications.clear(nid, () => void chrome.runtime.lastError)
+  }
 }
 
 // Runs one tool call. Returns the tool_result payload ({ ok, error?, submitted? }),
@@ -550,7 +565,7 @@ async function runAutoApply(request) {
   const { jobId, company } = request
   const JT = globalThis.JTAgent
   let deadline = Date.now() + AGENT_MAX_MS // the 6 min include tab load and every step (pauses for the user extend it)
-  let result = null, tabId = null, attached = false, userDetached = false, tabClosed = false, submitted = false, stepCount = 0, filled = 0, pausedMs = 0
+  let result = null, tabId = null, attached = false, userDetached = false, tabClosed = false, submitted = false, stepCount = 0, filled = 0, pausedMs = 0, prevSig = null
   // Keeps the MV3 worker alive, but never long past the deadline (a hang must not pin it forever).
   const keepalive = setInterval(() => { if (Date.now() < deadline + 60000) chrome.runtime.getPlatformInfo(() => {}) }, 20000)
   const onDetach = (src, reason) => { if (src.tabId === tabId) { attached = false; if (reason === 'canceled_by_user') userDetached = true } }
@@ -595,6 +610,11 @@ async function runAutoApply(request) {
       if (Date.now() > deadline) { result = { status: 'failed', reason: 'timeout' }; break }
       stepCount = step
       const frames = await snapshotFrames(tabId)
+      // Same page as before the last action → tell the model, so it changes approach instead of repeating.
+      const sig = JSON.stringify(frames.map(f => [f.url, f.elements.map(e => [e.role, e.label, e.value])]))
+      const last = steps.at(-1)
+      if (last && sig === prevSig && last.result && typeof last.result === 'object') last.result.unchanged = true
+      prevSig = sig
       const snapshot = frames.length ? JT.serializeSnapshot(frames) : '(no readable frame yet — the page may still be loading)'
       const messages = JT.buildAgentMessages(steps, snapshot)
       let response

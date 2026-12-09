@@ -225,7 +225,9 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
   the tab is brought forward with a "Continuer / Abandonner" overlay, the user fixes the page by hand, and Continuer
   resumes the loop (the model is told the user intervened; stuck counter reset). Pauses extend the deadline but are
   capped at 6 min in total (6 + 6 + CV prep) (`AGENT_MAX_PAUSE_MS`), so a run ends before the app's 15-min stale rule; the drawer shows
-  the pause (`progress.action === 'pause'`). Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.
+  the pause (`progress.action === 'pause'`). A pause also raises a sticky OS notification (`requireInteraction`,
+  click → focuses the tab). When a snapshot equals the one before the last action, that step's tool result gets
+  `unchanged: true` so the model changes approach instead of repeating (>= 1.8.7). Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.
 - **What counts as sent** (`countsAsSubmit`) — the `submit` tool, or a send-like click made after at least one
   successful type/select/check/upload_cv. The posting's opener ("Postuler", "Easy Apply") still gets the countdown
   but never sets `afterSubmit`.

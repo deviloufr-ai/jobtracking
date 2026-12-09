@@ -152,6 +152,8 @@
       '- Upload the CV with upload_cv on the resume/CV file input. Do not upload it as a cover letter.',
       '- Use submit (never click) on the final button that sends the application, once all required fields are filled. Then call done with the confirmation text the page shows. Never call done before a submit.',
       '- Searchable dropdowns (a "Search"/"Rechercher" field, Workday "prompt" lists): if a WRONG value is already selected, remove it first (click its ×). Then type the value (e.g. "France"), press Enter if no options appear, and click the matching `option` element. Never keep a wrong value — e.g. a phone country code must match the candidate’s country.',
+      '- Button dropdowns (a button reading "Select One" / "Sélectionner", e.g. Workday "Salutation"): click it ONCE, then click the matching `option` in the next snapshot. If no options appeared, do not click it again: press ArrowDown (it keeps focus after the click) and look again, or skip it if it is optional.',
+      '- A tool result with "unchanged": true means that action had no visible effect: never repeat it as is — try another way or another element.',
       '- If the page shows an "Apply" button that opens the form, click it.',
       '',
       `JOB: ${r.position || ''} at ${r.company || ''}`,
