@@ -80,9 +80,9 @@ describe('countSubmittedToday', () => {
 })
 
 describe('isStaleClaim', () => {
-  it('is stale after 15 minutes running', () => {
-    expect(isStaleClaim({ status: 'running', startedAt: new Date(now - 16 * 60000).toISOString() }, now)).toBe(true)
-    expect(isStaleClaim({ status: 'running', startedAt: new Date(now - 5 * 60000).toISOString() }, now)).toBe(false)
+  it('is stale after 30 minutes running', () => {
+    expect(isStaleClaim({ status: 'running', startedAt: new Date(now - 31 * 60000).toISOString() }, now)).toBe(true)
+    expect(isStaleClaim({ status: 'running', startedAt: new Date(now - 25 * 60000).toISOString() }, now)).toBe(false)
     expect(isStaleClaim({ status: 'submitted', startedAt: new Date(now - 60 * 60000).toISOString() }, now)).toBe(false)
   })
 })

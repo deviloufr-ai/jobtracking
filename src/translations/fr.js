@@ -186,7 +186,7 @@ export const fr = {
     autoApplyRetry: 'Réessayer l’envoi automatique',
     autoApplyQueued: 'En file pour l’envoi automatique',
     autoApplyRunning: 'Envoi automatique en cours…',
-    autoApplyStep: 'Étape {n}/40 — {action}',
+    autoApplyStep: 'Étape {n} — {action}',
     autoApplyPreparing: 'Préparation du CV / lecture de l’offre',
     autoApplyReloadTab: 'Le module a été rechargé : rechargez cet onglet (F5), puis réessayez.',
     autoApplyPaused: 'Bloqué — à vous de débloquer l’onglet, puis « Continuer »',

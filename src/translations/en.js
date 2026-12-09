@@ -186,7 +186,7 @@ export const en = {
     autoApplyRetry: 'Retry auto-apply',
     autoApplyQueued: 'Queued for auto-apply',
     autoApplyRunning: 'Auto-applying…',
-    autoApplyStep: 'Step {n}/40 — {action}',
+    autoApplyStep: 'Step {n} — {action}',
     autoApplyPreparing: 'Preparing the CV / reading the posting',
     autoApplyReloadTab: 'The add-on was reloaded: reload this tab (F5), then retry.',
     autoApplyPaused: 'Stuck — fix the tab by hand, then click “Continuer”',

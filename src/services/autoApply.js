@@ -4,7 +4,7 @@ import { distinctiveCompanyToken, textMatchesCompany } from '../utils/companyMat
 import { compareVersions } from '../constants/extension'
 
 export const AUTO_APPLY_DAILY_CAP = 10
-export const AUTO_APPLY_STALE_MS = 15 * 60 * 1000
+export const AUTO_APPLY_STALE_MS = 30 * 60 * 1000 // > agent 12 min + user pauses 10 min + CV prep
 const ALREADY_APPLIED_DAYS = 90
 
 // The application went out: confirmed, or the send button was clicked (afterSubmit).

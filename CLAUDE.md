@@ -200,7 +200,7 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
   last 90 days. One job at a time, newest first. A job failing ONLY the 90-day company rule is written
   `autoApply: {status:'blocked', reason:'already_applied'}` (`alreadyAppliedPatches`; no status/history change) so
   it shows and is not re-evaluated.
-- **Claim** — `job.autoApply = {status:'running', deviceId, startedAt}`. A running claim older than 15 min is
+- **Claim** — `job.autoApply = {status:'running', deviceId, startedAt}`. A running claim older than 30 min is
   failed as `stale` (a late `submitted` still overrides it). A per-device localStorage lock
   (`jobtrackr_auto_apply_lock`) stops two tabs handing out jobs at once.
 - **Synced fields** — `autoApply`, `addedVia`, `createdAt`, `autoApplyRequestedAt` ride `jobs.extras` (`EXTRA_FIELDS`, no migration).
@@ -219,12 +219,12 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
   each result first and deletes it **only on ack**; unacked results expire after 7 days. The app dedupes
   replays (`classifyApplyResult`: wait / apply / ack).
 - **Agent loop** (`background.js` + `agent-core.js`): snapshot all frames -> Claude picks ONE tool -> executed with
-  trusted CDP input (`chrome.debugger`, focus emulation on). The snapshot includes open dropdown `[role="option"]` items (ranked after buttons in the 150 cap) and a `key` tool (Enter/Escape/Tab/arrows/Backspace) so Workday-style searchable lists can be typed, searched and picked. Limits: 40 steps, 6 min total (tab load included;
+  trusted CDP input (`chrome.debugger`, focus emulation on). The snapshot includes open dropdown `[role="option"]` items (ranked after buttons in the 150 cap) and a `key` tool (Enter/Escape/Tab/arrows/Backspace) so Workday-style searchable lists can be typed, searched and picked. Limits: 100 steps (then the user is asked: Continuer = +20), 12 min total (tab load included;
   every CDP / attach / countdown script call is time-bounded, past the deadline → `failed: timeout`), "stuck" after
   the same action 3x. **Stuck or `blocked` (except `closed`) pauses instead of ending** (add-on >= 1.8.4, `waitForUser`):
   the tab is brought forward with a "Continuer / Abandonner" overlay, the user fixes the page by hand, and Continuer
   resumes the loop (the model is told the user intervened; stuck counter reset). Pauses extend the deadline but are
-  capped at 6 min in total (6 + 6 + CV prep) (`AGENT_MAX_PAUSE_MS`), so a run ends before the app's 15-min stale rule; the drawer shows
+  capped at 10 min in total (`AGENT_MAX_PAUSE_MS`), so a run ends before the app's 30-min stale rule (`AUTO_APPLY_STALE_MS`); the drawer shows
   the pause (`progress.action === 'pause'`). A pause also raises a sticky OS notification (`requireInteraction`,
   click → focuses the tab). When a snapshot equals the one before the last action, that step's tool result gets
   `unchanged: true` so the model changes approach instead of repeating (>= 1.8.7). Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.

@@ -327,8 +327,8 @@ async function emitApplyResult(result) {
 
 // ─── Auto-apply agent loop (Chrome only: chrome.debugger / webNavigation / scripting) ───
 // snapshot all frames → Claude picks ONE tool → execute (trusted CDP input) → repeat.
-const AGENT_MAX_STEPS = 40
-const AGENT_MAX_MS = 6 * 60 * 1000
+const AGENT_MAX_STEPS = 100 // a Workday form (several pages) takes 60+ actions
+const AGENT_MAX_MS = 12 * 60 * 1000
 const SUBMIT_COUNTDOWN_S = 10
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 const withTimeout = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error('timeout') })])
@@ -451,7 +451,7 @@ async function submitCountdown(tabId, company) {
 // Stuck / blocked: bring the tab forward and let the user fix the page, then resume.
 // 'continue' | 'abort' | 'timeout'. The overlay is re-injected after a navigation the user makes.
 // Total pause budget is capped so the run ends before the app's 15-min stale-claim rule.
-const AGENT_MAX_PAUSE_MS = 6 * 60 * 1000
+const AGENT_MAX_PAUSE_MS = 10 * 60 * 1000
 async function waitForUser(tabId, label, maxMs) {
   const run = (func, args = []) => withTimeout(chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func, args }), 5000).then(r => r?.[0]?.result)
   const show = () => run((text) => {
@@ -564,8 +564,8 @@ const clip = (s, n = 300) => String(s || '').slice(0, n)
 async function runAutoApply(request) {
   const { jobId, company } = request
   const JT = globalThis.JTAgent
-  let deadline = Date.now() + AGENT_MAX_MS // the 6 min include tab load and every step (pauses for the user extend it)
-  let result = null, tabId = null, attached = false, userDetached = false, tabClosed = false, submitted = false, stepCount = 0, filled = 0, pausedMs = 0, prevSig = null
+  let deadline = Date.now() + AGENT_MAX_MS // the 12 min include tab load and every step (pauses for the user extend it)
+  let result = null, tabId = null, attached = false, userDetached = false, tabClosed = false, submitted = false, stepCount = 0, filled = 0, pausedMs = 0, prevSig = null, stepCap = AGENT_MAX_STEPS
   // Keeps the MV3 worker alive, but never long past the deadline (a hang must not pin it forever).
   const keepalive = setInterval(() => { if (Date.now() < deadline + 60000) chrome.runtime.getPlatformInfo(() => {}) }, 20000)
   const onDetach = (src, reason) => { if (src.tabId === tabId) { attached = false; if (reason === 'canceled_by_user') userDetached = true } }
@@ -606,7 +606,21 @@ async function runAutoApply(request) {
     }
     for (let step = 1; ; step++) {
       if (!attached || tabClosed) { result = stopped() || { status: 'failed', reason: 'debugger_detached' }; break } // e.g. DevTools took over
-      if (step > AGENT_MAX_STEPS) { result = { status: 'failed', reason: 'max_steps' }; break }
+      if (step > stepCap) {
+        // Out of steps: hand over instead of failing — Continuer grants 20 more.
+        const budget = AGENT_MAX_PAUSE_MS - pausedMs
+        if (budget < 30000) { result = { status: 'failed', reason: 'max_steps' }; break }
+        sendToAppTabs({ type: 'APPLY_PROGRESS', progress: { jobId, step, action: 'pause' } }).catch(() => {})
+        const t0 = Date.now()
+        const choice = await waitForUser(tabId, `SmartJobTracker : j’ai fait ${stepCap} actions sans finir. Terminez à la main (puis Abandonner), ou cliquez Continuer pour que je poursuive.`, budget)
+        pausedMs += Date.now() - t0
+        deadline += Date.now() - t0
+        if (stopped()) { result = stopped(); break }
+        if (choice !== 'continue') { result = choice === 'abort' ? { status: 'blocked', reason: 'cancelled', details: 'max_steps' } : { status: 'failed', reason: 'max_steps' }; break }
+        stepCap += 20
+        actions.length = 0
+        await settleTab(tabId)
+      }
       if (Date.now() > deadline) { result = { status: 'failed', reason: 'timeout' }; break }
       stepCount = step
       const frames = await snapshotFrames(tabId)
