@@ -527,6 +527,11 @@ async function executeAgentAction(tabId, frames, call, request, apiKey, deadline
   const el = frame && frame.elements.find(e => e.n === Number(m[2]))
   if (!el) return { ok: false, error: `unknown element id ${input.id}` }
   const frameId = frame.frameId, n = el.n
+  // A trusted click on a native <select> opens Chrome's own popup: invisible to the snapshot (so the model
+  // clicks again) and it eats the next click (LinkedIn Easy Apply "Email address" / "Code pays").
+  if (el.role === 'select' && (name === 'click' || name === 'type')) {
+    return { ok: false, error: `refused: ${input.id} is a dropdown${el.value ? ` already set to "${el.value}"` : ''}. Use the select tool with one of its options to change it, or leave it and move on (e.g. click Next/Suivant).` }
+  }
   // A click on a send-like button gets the same countdown as submit (the model may not use submit),
   // but only counts as sent per countsAsSubmit (an opener "Postuler" before any fill does not).
   const looksLikeSend = name === 'click' && globalThis.JTAgent.looksLikeSubmit(el)

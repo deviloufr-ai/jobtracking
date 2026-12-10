@@ -227,7 +227,9 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
   capped at 10 min in total (`AGENT_MAX_PAUSE_MS`), so a run ends before the app's 30-min stale rule (`AUTO_APPLY_STALE_MS`); the drawer shows
   the pause (`progress.action === 'pause'`). A pause also raises a sticky OS notification (`requireInteraction`,
   click → focuses the tab). When a snapshot equals the one before the last action, that step's tool result gets
-  `unchanged: true` so the model changes approach instead of repeating (>= 1.8.7). Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.
+  `unchanged: true` so the model changes approach instead of repeating (>= 1.8.7). A `click`/`type` on a native `<select>` is refused
+  with "use the select tool" (>= 1.8.9): the trusted click opens Chrome's own popup, invisible to the snapshot, which
+  eats the next click (LinkedIn Easy Apply "Email address" loops). Before a send-like click (`looksLikeSubmit`) there is a 10 s on-page countdown.
 - **What counts as sent** (`countsAsSubmit`) — the `submit` tool, or a send-like click made after at least one
   successful type/select/check/upload_cv. The posting's opener ("Postuler", "Easy Apply") still gets the countdown
   but never sets `afterSubmit`.
