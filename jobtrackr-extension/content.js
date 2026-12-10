@@ -2271,11 +2271,21 @@ function jtAgentCovered(el) {
   return false
 }
 
+// innerText without <select> option lists: LinkedIn's 250-country "Code pays" list filled the whole
+// clipped text, hiding "Suivant" and errors (the element lines already carry value + options).
+// Hidden and restored synchronously, so nothing is painted.
+function jtTextNoSelects(root) {
+  const sels = [...root.querySelectorAll('select')]
+  const prev = sels.map(s => s.style.display)
+  sels.forEach(s => { s.style.display = 'none' })
+  try { return root.innerText || '' } finally { sels.forEach((s, i) => { s.style.display = prev[i] }) }
+}
+
 // Text of an open dialog first: the page text is clipped, and a modal is usually appended last.
 function jtAgentDialogText() {
   const d = [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')]
     .find(e => !jtInOwnUi(e) && jtAgentVisible(e))
-  return d ? `OPEN DIALOG: ${(d.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 800)}\n---\n` : ''
+  return d ? `OPEN DIALOG: ${jtTextNoSelects(d).replace(/\s+/g, ' ').trim().slice(0, 1500)}\n---\n` : ''
 }
 
 function jtAgentRectOf(el) {
@@ -2337,7 +2347,7 @@ function jtAgentSnapshot() {
       rect: jtAgentRectOf(el),
     })
   }
-  const text = (jtAgentDialogText() + (document.body?.innerText || '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim()).slice(0, 3000)
+  const text = (jtAgentDialogText() + (document.body ? jtTextNoSelects(document.body) : '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim()).slice(0, 3000)
   return { url: location.href, elements, text }
 }
 
@@ -2361,6 +2371,8 @@ async function jtAgentAct({ action, n, value, fileName }) {
     return { ok: true }
   }
   if (action === 'select') {
+    const cur = el.tagName === 'SELECT' && el.value !== '' ? (el.selectedOptions?.[0]?.textContent || '').trim().toLowerCase() : ''
+    if (cur && cur === String(value || '').trim().toLowerCase()) return { ok: true, note: 'already selected: move on to the next field or the Next/Suivant button' }
     const ok = el.tagName === 'SELECT' ? applySelectValue(el, value) : selectComboboxOption(el, value)
     return ok ? { ok } : { ok: false, error: 'no matching option' }
   }
