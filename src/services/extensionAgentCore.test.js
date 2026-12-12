@@ -170,6 +170,17 @@ describe('JTAgent agent-loop helpers', () => {
     expect(out).toContain('[0:0] option "Pays 0"')
   })
 
+  it('keeps step buttons when a long saved-CV list fills the cap (LinkedIn Easy Apply)', () => {
+    const cvs = Array.from({ length: 85 }, (_, i) => [
+      { n: i * 3, role: 'radio', label: `CV ${i}.pdf` },
+      { n: i * 3 + 1, role: 'button', label: `PDF CV ${i}.pdf` },
+      { n: i * 3 + 2, role: 'link', label: '' },
+    ]).flat()
+    const out = globalThis.JTAgent.serializeSnapshot([{ frameId: 0, elements: [...cvs, { n: 300, role: 'button', label: 'Retour' }, { n: 301, role: 'button', label: 'Suivant' }] }])
+    expect(out).toContain('[0:301] button "Suivant"')
+    expect(out).toContain('[0:300] button "Retour"')
+  })
+
   it('AGENT_TOOLS declares every action', () => {
     expect(AGENT_TOOLS.map(t => t.name)).toEqual(['click', 'type', 'select', 'check', 'upload_cv', 'key', 'scroll', 'wait', 'submit', 'done', 'blocked'])
     expect(AGENT_TOOLS.find(t => t.name === 'blocked').input_schema.properties.reason.enum).toContain('cancelled')

@@ -32,7 +32,10 @@
   // (form controls, then buttons, then links) so frame 0's nav can't crowd out an
   // embedded iframe form; kept elements print grouped by frame in their own order.
   // Open dropdown options rank after buttons: a 250-country list must not crowd out the form.
-  const roleRank = (e) => ({ link: 3, option: 2, button: 1 }[e.role] || 0)
+  // Step buttons (Suivant / Next / Review / Submit…) rank with the form controls: LinkedIn lists every saved
+  // CV as radio + button + link (85 CVs = 255 elements), which pushed "Suivant" past the cap.
+  const STEP_BUTTON_RE = /^\s*(suivant|next|continue[rz]?|review|vérifier|relire|submit|soumettre|envoyer|send|retour|back|précédent|previous|terminer|finish)\b/i
+  const roleRank = (e) => e.role === 'button' && STEP_BUTTON_RE.test(e.label || '') ? 0 : ({ link: 3, option: 2, button: 1 }[e.role] || 0)
   function serializeSnapshot(frames) {
     const lines = []
     const all = (frames || []).flatMap(f => f.elements || [])
