@@ -263,7 +263,15 @@ fake DB carries the live column lists. History rows are upserted under `historyK
 (drift test in `useJobs.test.js`) — any other key makes the app upsert a second copy. A `submitted` result
 adds a `sent` entry because status derives from the latest entry. `request-apply` writes `autoApply: null`,
 not `{}` (the app reads any truthy `autoApply` as tried). `result` replays are idempotent on
-`autoApply.idempotencyKey`. Call it on
+`autoApply.idempotencyKey`. **`generate-cv`** (apply key; also run by `add-job` unless
+`generateCv:false`) tailors a CV server-side (spec `docs/ama/spec-generation-cv-auto.md`): JD from
+`job_description` or `_lib/fetchJd.js`, newest `cvs` row, contact from `cv_profile_json`, then
+`_lib/generateCv.js` `runCvGeneration` — the same core `/api/generate-cv` uses. State in
+`extras.cvGeneration` (`running` → `ready` | `failed` + `no_jd`/`no_cv`/`ai_error`/`invalid_format`; `cvGenerationStatus`
+on `jobs`); a saved CV must pass `cvFormatIssues`. AI: the agent's own `apiKey` in the body, else the
+project key ONLY for user ids in `AGENT_SHARED_AI_USERS` (agent keys are self-serve). Synchronous: a
+function killed mid-run leaves `running`, retakeable after 10 min. Client CV settings (base CV choice,
+ATS level, rules) are still localStorage-only — the server uses defaults (newest CV, `max`). Call it on
 `https://www.smartjobtracker.com`: the apex 308-redirects and clients drop `Authorization` across hosts.
 
 ### AI cost gate
@@ -303,7 +311,7 @@ Server-side (Vercel only, never in the client bundle):
 `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_MAPS_API_KEY`,
 `FRANCE_TRAVAIL_CLIENT_ID`, `FRANCE_TRAVAIL_SECRET`, `ADZUNA_APP_ID`, `ADZUNA_APP_KEY`,
 `SUPABASE_SERVICE_ROLE_KEY`, `SHARED_KEY_TRIAL_LIMIT`, `SHARED_KEY_WINDOW_DAYS`,
-`ALLOWED_ORIGINS`, `CV_MODEL`, `LETTER_MODEL`
+`ALLOWED_ORIGINS`, `CV_MODEL`, `LETTER_MODEL`, `AGENT_SHARED_AI_USERS`
 (`GOOGLE_MAPS_API_KEY` powers `/api/jobs` commute; the France Travail + server-side
 Adzuna keys power job search. `CV_MODEL` / `LETTER_MODEL` are OPTIONAL model overrides
 for `/api/generate-cv` and `/api/generate-motivation-letter` — both default to

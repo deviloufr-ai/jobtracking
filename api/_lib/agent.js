@@ -1,7 +1,7 @@
 // Personal-key API for an external agent (spec: spec-api-smartjobtracker-ama.md).
 // Served at /api/agent via a vercel.json rewrite into api/deduplicate.js (api/ is at the
 // Hobby 12-function cap), routed by ?action=. Read actions: any key. Apply actions
-// (claim / result / add-job / request-apply): apply key only.
+// (claim / result / add-job / request-apply / generate-cv): apply key only.
 //
 // SECURITY: every Supabase call uses the service role, which BYPASSES RLS. All user
 // data goes through db(userId), which adds the user_id filter itself — never query
@@ -14,11 +14,15 @@
 // them — asking for one is a PostgREST 400); job_history does have version / device_id.
 import crypto from 'node:crypto'
 import { rateLimit } from './http.js'
+import { resolveAiCredentials } from './aiProvider.js'
+import { runCvGeneration, cvFormatIssues, GEN_MODEL } from './generateCv.js'
+import { fetchJd } from './fetchJd.js'
 import { agentEligibility, parisDay, STALE_MS, DAILY_APPLY_CAP, COMPANY_COOLDOWN_DAYS, TIMEZONE } from './agentEligibility.js'
 
 const STATUSES = ['todo', 'sent', 'reviewing', 'interview', 'done', 'waiting', 'offer', 'rejected', 'rejected_ats', 'cancelled', 'archived']
 const READ_ACTIONS = ['capabilities', 'jobs', 'job', 'profile']
-const APPLY_ACTIONS = ['claim', 'result', 'add-job', 'request-apply']
+const APPLY_ACTIONS = ['claim', 'result', 'add-job', 'request-apply', 'generate-cv']
+const CV_RUNNING_MS = 10 * 60_000
 const RESULT_STATUSES = ['submitted', 'blocked', 'failed']
 const RESULT_REASONS = ['closed', 'no_jd', 'missing_info', 'captcha', 'login_required', 'already_applied', 'timeout', 'other']
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -106,11 +110,14 @@ const LIGHT = [
   'score:extras->score', 'addedVia:extras->addedVia', 'createdAt:extras->createdAt',
   'autoApply:extras->autoApply', 'autoApplyRequestedAt:extras->autoApplyRequestedAt', 'sentAt:extras->sentAt',
   // savedAt is set on every cvSaved / letterSaved write: presence without the blob.
-  'cvSavedAt:extras->cvSaved->>savedAt', 'letterSavedAt:extras->letterSaved->>savedAt',
+  'cvSavedAt:extras->cvSaved->>savedAt', 'cvGeneration:extras->cvGeneration', 'letterSavedAt:extras->letterSaved->>savedAt',
 ].join(',')
 
 const allJobs = (u) => u.select('jobs', `select=${LIGHT}&order=date.desc,created_at.desc`)
 const fetchRow = async (u, id) => (await u.select('jobs', `id=eq.${id}&select=id,status,url,updated_at,extras`))[0] || null
+
+// none = to generate · running = poll · ready = apply with cvSaved · failed (+reason) = stop.
+const cvStatus = (gen, savedAt) => (gen?.status === 'running' ? 'running' : savedAt ? 'ready' : gen?.status ?? 'none')
 
 function listItem(j, all, now) {
   const e = agentEligibility(j, all, now)
@@ -119,7 +126,7 @@ function listItem(j, all, now) {
     status: j.status, date: j.date, location: j.location ?? null,
     salaryMin: j.salaryMin ?? null, salaryMax: j.salaryMax ?? null,
     score: j.score ?? null, scoreVerdict: verdictOf(j.score),
-    hasTailoredCv: !!j.cvSavedAt, hasLetter: !!j.letterSavedAt,
+    hasTailoredCv: !!j.cvSavedAt, cvGenerationStatus: cvStatus(j.cvGeneration, j.cvSavedAt), hasLetter: !!j.letterSavedAt,
     addedVia: j.addedVia ?? null, createdAt: j.createdAt || isoZ(j.created_at),
     autoApply: j.autoApply ?? null, autoApplyRequestedAt: j.autoApplyRequestedAt ?? null,
     applyEligible: e.ok, ineligibleReason: e.reason,
@@ -188,6 +195,7 @@ async function jobDetail(u, id, now) {
       jobDescription: row.job_description ?? null,
       scoreDetails: x.scoreDetails ?? null,
       cvSaved: x.cvSaved ?? null,
+      cvGeneration: x.cvGeneration ?? null,
       letterSaved: x.letterSaved ?? null,
       compensation: x.compensation ?? null,
       history,
@@ -277,7 +285,7 @@ async function result(u, b, now) {
   return ok ? { body: { jobId: row.id, status: row.status, autoApply } } : CONCURRENT
 }
 
-async function addJob(u, b, now) {
+async function addJob(u, userId, b, now) {
   if (!str(b.company, 255) || !str(b.position, 255)) return err(400, 'bad_request', 'company and position are required (max 255 chars)')
   const key = typeof b.url === 'string' && /^https?:\/\//i.test(b.url) ? normalizeJobUrl(b.url) : null
   if (!key) return err(400, 'bad_request', 'url must be an http(s) URL')
@@ -286,6 +294,7 @@ async function addJob(u, b, now) {
     return err(400, 'bad_request', 'jobDescription: string of at most 100000 chars')
   }
   if (b.source != null && b.source !== 'ama') return err(400, 'bad_request', 'source must be "ama"')
+  if (b.generateCv != null && typeof b.generateCv !== 'boolean') return err(400, 'bad_request', 'generateCv must be a boolean')
 
   const existing = (await u.select('jobs', 'select=id,url&url=not.is.null')).find(j => normalizeJobUrl(j.url) === key)
   if (existing) return err(409, 'conflict', 'a job with this URL already exists', { jobId: existing.id })
@@ -306,7 +315,16 @@ async function addJob(u, b, now) {
   })
   // Same first entry as the app's addJob for a todo with a link.
   await writeHistory(u, id, { date, status: 'todo', note: 'Offre trouvée — prête à postuler', offerUrl: b.url, showCVButton: true })
-  return { body: { id, status: 'todo', date } }
+  if (b.generateCv === false) return { body: { id, status: 'todo', date, cvGeneration: { status: 'none' }, hasTailoredCv: false } }
+  // The job exists whatever happens next: a generation failure is reported, never a failed add.
+  let g = {}
+  try {
+    const gen = await generateCv(u, userId, { ...b, force: undefined, jobId: id, idempotencyKey: `add-job:${id}` }, now)
+    g = gen.body || gen.error[3] || {}
+  } catch (e) {
+    console.error('agent add-job cv generation:', e?.message)
+  }
+  return { body: { id, status: 'todo', date, cvGeneration: g.cvGeneration ?? { status: 'none' }, hasTailoredCv: !!g.hasTailoredCv } }
 }
 
 async function requestApply(u, b, now) {
@@ -325,6 +343,103 @@ async function requestApply(u, b, now) {
   // The poll takes the newer row's keys as-is, so null clears it on every device.
   const ok = await writeJob(u, row, now, { extras: { autoApplyRequestedAt: at, autoApply: null } })
   return ok ? { body: { jobId: row.id, autoApplyRequestedAt: at } } : CONCURRENT
+}
+
+// The agent's own key pays when it sends one (same body fields as the app's withUserApiKey).
+// The project key pays only for users the owner listed in AGENT_SHARED_AI_USERS: agent keys
+// are self-serve, and the shared trial is metered per IP, which a server caller would not hit.
+function agentAiCredentials(userId, b) {
+  const cred = resolveAiCredentials({ body: b }, GEN_MODEL)
+  if (!cred.usesSharedKey) return cred.missingKey ? null : cred
+  const allowed = (process.env.AGENT_SHARED_AI_USERS || '').split(',').map(s => s.trim()).includes(userId)
+  // usesSharedKey:false = no free-trial ATS-level cap for the owner's own listed users.
+  return allowed && cred.apiKey ? { ...cred, usesSharedKey: false } : null
+}
+
+// CAS write against a freshly read row: the app may have written while the AI ran.
+async function writeFresh(u, jobId, now, patch) {
+  for (let i = 0; i < 3; i++) {
+    const row = await fetchRow(u, jobId)
+    if (!row) return false
+    if (await writeJob(u, row, now, patch)) return true
+  }
+  return false
+}
+
+const NO_CV_STATUS = { no_jd: 422, no_cv: 422, ai_error: 502, invalid_format: 502 }
+
+// Tailored CV for one job, server-side (spec: docs/ama/spec-generation-cv-auto.md).
+// Never writes a base CV in place of a tailored one, never generates without a JD.
+async function generateCv(u, userId, b, now) {
+  if (!UUID_RE.test(b.jobId || '')) return err(400, 'bad_request', 'jobId must be a uuid')
+  if (!str(b.idempotencyKey, 200)) return err(400, 'bad_request', 'idempotencyKey is required')
+  if (b.force != null && typeof b.force !== 'boolean') return err(400, 'bad_request', 'force must be a boolean')
+  const row = (await u.select('jobs', `id=eq.${b.jobId}&select=id,company,position,url,status,notes,job_description,updated_at,extras`))[0]
+  if (!row) return err(404, 'not_found', 'job not found')
+  const x = row.extras && typeof row.extras === 'object' && !Array.isArray(row.extras) ? row.extras : {}
+  const cur = x.cvGeneration
+  const reply = (gen, hasCv) => ({ body: { jobId: row.id, cvGeneration: gen, hasTailoredCv: hasCv } })
+
+  // Replay of this very request: same answer, no AI call.
+  if (cur?.idempotencyKey === b.idempotencyKey) {
+    const st = cvStatus(cur, x.cvSaved?.savedAt)
+    return st === 'failed' ? err(NO_CV_STATUS[cur.reason] || 502, cur.reason || 'ai_error', 'CV generation failed', reply(cur, false).body) : reply(cur, !!x.cvSaved?.savedAt)
+  }
+  if (cur?.status === 'running' && now - new Date(cur.startedAt) < CV_RUNNING_MS) {
+    return err(409, 'conflict', 'a CV generation is already running for this job', reply(cur, !!x.cvSaved?.savedAt).body)
+  }
+  if (x.cvSaved?.markdown && b.force !== true) return reply({ status: 'ready', ...(cur?.status === 'ready' ? cur : {}) }, true)
+
+  const base = { requestedBy: DEVICE, idempotencyKey: b.idempotencyKey, startedAt: now.toISOString() }
+  const failWith = async (reason, detail) => {
+    const gen = { ...base, status: 'failed', reason, ...(detail ? { detail: String(detail).slice(0, 300) } : {}), finishedAt: new Date().toISOString() }
+    await writeFresh(u, row.id, new Date(), { extras: { cvGeneration: gen } })
+    return err(NO_CV_STATUS[reason], reason === 'no_jd' ? 'no_job_description' : reason, `CV not generated: ${reason}`, reply(gen, !!x.cvSaved?.savedAt).body)
+  }
+
+  const cred = agentAiCredentials(userId, b)
+  if (!cred) return failWith('ai_error', 'no AI key: send apiKey, or the owner adds this user to AGENT_SHARED_AI_USERS')
+  if (!(await writeJob(u, row, now, { extras: { cvGeneration: { ...base, status: 'running' } } }))) return CONCURRENT
+
+  try {
+    let jd = (row.job_description || '').trim()
+    const fetched = !jd && row.url
+    if (fetched) {
+      const r = await fetchJd(row.url)
+      jd = r.status === 200 ? (r.body.text || '').trim() : ''
+    }
+    // shortcut: same 120-char floor as fetchJd's JS-shell guard (LinkedIn title-only text is shorter).
+    if (jd.length < 120) return failWith('no_jd')
+
+    const [meta, cvs] = await Promise.all([
+      u.select('user_metadata', 'select=cv_profile_json'),
+      u.select('cvs', 'select=id,content_raw&order=updated_at.desc'),
+    ])
+    const cvText = (cvs[0]?.content_raw || '').trim()
+    if (!cvText) return failWith('no_cv')
+    const p = meta[0]?.cv_profile_json || {}
+    // Same authoritative contact as the app's loadProfileContact.
+    const contact = { name: p.name || '', email: p.email || '', phone: p.phone || '', linkedin: p.linkedin || '', website: p.website || p.portfolio || '' }
+
+    const out = await runCvGeneration(cred, {
+      cvText, jobDescription: jd, company: row.company, position: row.position, language: 'auto',
+      contact: contact.email || contact.phone || contact.linkedin || contact.website ? contact : null,
+      tools: Array.isArray(p.tools) ? p.tools : [],
+    })
+    if (out.status !== 200 || !out.body.cv?.trim()) return failWith('ai_error', out.body?.error || `AI ${out.status}`)
+    const md = out.body.cv
+    const issues = cvFormatIssues(md, now)
+    if (issues.length) return failWith('invalid_format', issues.join(','))
+
+    const name = (md.match(/^#\s+(.+)$/m)?.[1] || contact.name || 'CV').trim()
+    const finishedAt = new Date().toISOString()
+    const gen = { ...base, status: 'ready', finishedAt }
+    const cvSaved = { markdown: md, filename: `${name} - ${row.position}`, template: 'minimal', atsScore: out.body.atsScore ?? null, impactScore: out.body.impactScore ?? null, savedAt: finishedAt }
+    const ok = await writeFresh(u, row.id, new Date(), { columns: fetched ? { job_description: jd } : {}, extras: { cvSaved, cvGeneration: gen } })
+    return ok ? reply(gen, true) : CONCURRENT
+  } catch (e) {
+    return failWith('ai_error', e?.message)
+  }
 }
 
 function parseBody(req) {
@@ -374,7 +489,8 @@ export default async function handler(req, res) {
     else if (action === 'profile') out = await profile(u)
     else if (action === 'claim') out = await claim(u, body, now)
     else if (action === 'result') out = await result(u, body, now)
-    else if (action === 'add-job') out = await addJob(u, body, now)
+    else if (action === 'add-job') out = await addJob(u, key.user_id, body, now)
+    else if (action === 'generate-cv') out = await generateCv(u, key.user_id, body, now)
     else out = await requestApply(u, body, now)
     await touch
 

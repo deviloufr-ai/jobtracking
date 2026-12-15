@@ -307,3 +307,89 @@ describe('agentEligibility', () => {
     expect(agentEligibility({ ...job, status: 'sent' }, [], now).reason).toBe('not_todo')
   })
 })
+
+describe('generate-cv', () => {
+  const JD = 'Product Manager B2B SaaS. Roadmap, discovery, delivery with engineering, KPIs, stakeholder management. '.repeat(3)
+  const CV = '# Jane Doe\nParis · old@mail.com\n\n## Profil\n\nPM.\n\n### PM\n\nAcme | 2020 – 2024 | Paris\n* Led 15+ apps'
+  let aiCalls
+  beforeEach(() => {
+    process.env.AGENT_SHARED_AI_USERS = USER_A
+    process.env.ANTHROPIC_API_KEY = 'sk-test'
+    store.cvs.push({ id: 'cv1', user_id: USER_A, content_raw: 'Jane Doe base CV', updated_at: '2026-12-01T00:00:00' })
+    store.user_metadata.push({ user_id: USER_A, cv_profile_json: { name: 'Jane Doe', email: 'jane@apply.io', phone: '0600000000' } })
+    Object.assign(store.jobs.find(j => j.id === JOB_A2), { job_description: JD })
+    aiCalls = 0
+    const db = globalThis.fetch
+    globalThis.fetch = vi.fn(async (url, init) => {
+      if (!String(url).includes('anthropic.com')) return db(url, init)
+      aiCalls++
+      const prompt = JSON.parse(init.body).messages[0].content
+      const text = /ATS\) keyword screener/.test(prompt) ? '{"score":95,"verdict":"strong","gaps":[],"impactScore":80,"impactGaps":[]}' : CV
+      return { ok: true, status: 200, json: async () => ({ content: [{ text }] }), text: async () => '' }
+    })
+  })
+  const a2 = () => store.jobs.find(j => j.id === JOB_A2)
+
+  it('generates, saves a repaired CV with the authoritative contact, then is idempotent', async () => {
+    const r = await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })
+    expect(r.statusCode).toBe(200)
+    expect(r.body).toMatchObject({ jobId: JOB_A2, hasTailoredCv: true, cvGeneration: { status: 'ready' } })
+    const { cvSaved } = a2().extras
+    expect(cvSaved).toMatchObject({ template: 'minimal', atsScore: 95, filename: 'Jane Doe - PO', savedAt: expect.any(String) })
+    expect(cvSaved.markdown).toContain('Paris · jane@apply.io · 0600000000\n')
+    expect(cvSaved.markdown).toContain('\n- Led 15+ apps')
+    const used = aiCalls
+
+    const list = await call('GET', { action: 'jobs' }, READ_KEY)
+    expect(list.body.jobs.find(j => j.id === JOB_A2)).toMatchObject({ hasTailoredCv: true, cvGenerationStatus: 'ready' })
+    expect((await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g2' })).body.cvGeneration.status).toBe('ready')
+    expect((await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })).statusCode).toBe(200)
+    expect(aiCalls).toBe(used)
+    await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g3', force: true })
+    expect(aiCalls).toBeGreaterThan(used)
+  })
+
+  it('no JD → 422 no_job_description, failed state visible, no cvSaved', async () => {
+    Object.assign(a2(), { job_description: null, url: null })
+    const r = await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })
+    expect(r.statusCode).toBe(422)
+    expect(r.body.error.code).toBe('no_job_description')
+    expect(a2().extras.cvSaved).toBeUndefined()
+    expect((await call('GET', { action: 'job', id: JOB_A2 }, READ_KEY)).body.cvGeneration).toMatchObject({ status: 'failed', reason: 'no_jd' })
+    expect(aiCalls).toBe(0)
+  })
+
+  it('a fresh running generation → 409; a stale one is retaken', async () => {
+    a2().extras = { cvGeneration: { status: 'running', startedAt: new Date().toISOString(), idempotencyKey: 'x' } }
+    expect((await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })).statusCode).toBe(409)
+    a2().extras.cvGeneration.startedAt = new Date(Date.now() - 11 * 60000).toISOString()
+    expect((await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })).statusCode).toBe(200)
+  })
+
+  it('without an AI key it fails as ai_error and never saves the base CV', async () => {
+    process.env.AGENT_SHARED_AI_USERS = ''
+    const r = await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })
+    expect(r.statusCode).toBe(502)
+    expect(a2().extras).toMatchObject({ cvGeneration: { status: 'failed', reason: 'ai_error' } })
+    expect(a2().extras.cvSaved).toBeUndefined()
+  })
+
+  it('read key → 403; add-job generates by default and honours generateCv:false', async () => {
+    expect((await call('POST', { action: 'generate-cv' }, READ_KEY, { jobId: JOB_A2, idempotencyKey: 'g' })).statusCode).toBe(403)
+    const r = await post('add-job', { company: 'Hooli', position: 'PM', url: 'https://hooli.com/jobs/8', jobDescription: JD })
+    expect(r.body).toMatchObject({ hasTailoredCv: true, cvGeneration: { status: 'ready' } })
+    const off = await post('add-job', { company: 'Hooli', position: 'PO', url: 'https://hooli.com/jobs/9', generateCv: false })
+    expect(off.body.cvGeneration.status).toBe('none')
+  })
+})
+
+describe('CV markdown contract', async () => {
+  const { repairCvMarkdown, cvFormatIssues } = await import('./generateCv.js')
+  it('repairs headings, bullets and underline; flags what it cannot fix', () => {
+    const md = repairCvMarkdown('# A\nParis\n## Profil\nText <u>x</u>.\n### PM\n* a')
+    expect(md).toBe('# A\nParis\n\n## Profil\n\nText x.\n\n### PM\n\n- a\n')
+    expect(cvFormatIssues(md, new Date('2026-12-15'))).toEqual([])
+    expect(cvFormatIssues('# A\nMarié, 2 enfants\n| a | b |\nfin. ## Exp\n2030', new Date('2026-12-15')))
+      .toEqual(['table', 'heading_glued', 'future_date', 'personal_info'])
+  })
+})
