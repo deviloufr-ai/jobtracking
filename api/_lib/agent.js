@@ -8,9 +8,10 @@
 // a user table with rest() directly. No CORS: server-to-server only.
 //
 // SYNC: writes must survive the devices' poll (CLAUDE.md "Sync engine"): extras merged
-// into the row's current blob, version + 1, device_id 'ama', last_modified_at/updated_at
-// = now (UTC, the poll picks rows by updated_at), history UPSERTED on the app's own
-// historyEntryKey, no DELETE ever.
+// into the row's current blob, updated_at = now (the poll selects and LWW-compares on it),
+// history UPSERTED on the app's own historyEntryKey, no DELETE ever. The LIVE `jobs` table
+// has no version / device_id / last_modified_at (migration 001 declares them, prod never got
+// them — asking for one is a PostgREST 400); job_history does have version / device_id.
 import crypto from 'node:crypto'
 import { rateLimit } from './http.js'
 import { agentEligibility, parisDay, STALE_MS, DAILY_APPLY_CAP, COMPANY_COOLDOWN_DAYS, TIMEZONE } from './agentEligibility.js'
@@ -109,7 +110,7 @@ const LIGHT = [
 ].join(',')
 
 const allJobs = (u) => u.select('jobs', `select=${LIGHT}&order=date.desc,created_at.desc`)
-const fetchRow = async (u, id) => (await u.select('jobs', `id=eq.${id}&select=id,status,url,version,extras`))[0] || null
+const fetchRow = async (u, id) => (await u.select('jobs', `id=eq.${id}&select=id,status,url,updated_at,extras`))[0] || null
 
 function listItem(j, all, now) {
   const e = agentEligibility(j, all, now)
@@ -125,18 +126,15 @@ function listItem(j, all, now) {
   }
 }
 
-// Union write of one job row. false = the row changed since it was read (version moved).
+// Union write of one job row, compare-and-swap on updated_at (exactly as read; every app
+// write bumps it). false = the row changed since it was read.
 async function writeJob(u, row, now, { columns = {}, extras = {} }) {
-  const nowZ = now.toISOString()
   const base = row.extras && typeof row.extras === 'object' && !Array.isArray(row.extras) ? row.extras : {}
-  const sameVersion = row.version == null ? 'version=is.null' : `version=eq.${row.version}`
-  const out = await u.update('jobs', `id=eq.${row.id}&${sameVersion}`, {
+  const unchanged = row.updated_at == null ? 'updated_at=is.null' : `updated_at=eq.${encodeURIComponent(row.updated_at)}`
+  const out = await u.update('jobs', `id=eq.${row.id}&${unchanged}`, {
     ...columns,
     extras: { ...base, ...extras },
-    version: (row.version || 1) + 1,
-    device_id: DEVICE,
-    last_modified_at: nowZ,
-    updated_at: nowZ,
+    updated_at: now.toISOString(),
   })
   return out.length > 0
 }
@@ -304,9 +302,6 @@ async function addJob(u, b, now) {
     date,
     job_description: b.jobDescription ?? null,
     extras: { addedVia: DEVICE, createdAt: nowZ, ...(b.location ? { location: b.location.trim() } : {}) },
-    version: 1,
-    device_id: DEVICE,
-    last_modified_at: nowZ,
     updated_at: nowZ,
   })
   // Same first entry as the app's addJob for a todo with a link.

@@ -18,6 +18,28 @@ const sha = (k) => crypto.createHash('sha256').update(k).digest('hex')
 // Minimal in-memory PostgREST: eq / is.null / not.is.null filters, `alias:col->a->>b`
 // selects, PATCH returning the matched rows, POST with on_conflict merge.
 let store
+// Columns of the LIVE tables (information_schema, 2026-12-15) — not migration 001, which
+// declares version / device_id / last_modified_at on jobs that prod never got. Any other
+// column → 400, as PostgREST does.
+const COLUMNS = {
+  jobs: ['id', 'user_id', 'company', 'position', 'status', 'date', 'notes', 'history', 'positionlinks', 'positionchecks',
+    'favorite', 'enrichedat', 'updated_at', 'created_at', 'url', 'sentat', 'cvsaved', 'interview_sessions', 'job_description', 'extras'],
+  job_history: ['id', 'job_id', 'user_id', 'date', 'status', 'note', 'gmail_id', 'gmail_ids', 'from_me', 'source', 'created_at',
+    'meeting_link', 'offer_url', 'show_cv_button', 'from_email', 'email_body', 'email_subject', 'received_by', 'version',
+    'device_id', 'last_modified_at', 'entry_key'],
+}
+function unknownColumn(table, params, bodyRows) {
+  const cols = COLUMNS[table]
+  if (!cols) return null
+  const used = [
+    ...[...params.keys()].filter(k => !['select', 'order', 'on_conflict'].includes(k)),
+    ...(params.get('select') || '').split(',').filter(Boolean).map(i => (i.includes(':') ? i.split(':')[1] : i).split('->')[0]),
+    ...(params.get('order') || '').split(',').filter(Boolean).map(o => o.split('.')[0]),
+    ...(params.get('on_conflict') || '').split(',').filter(Boolean),
+    ...bodyRows.flatMap(r => Object.keys(r)),
+  ]
+  return used.find(c => c !== '*' && !cols.includes(c)) || null
+}
 function matches(row, params) {
   for (const [k, v] of params) {
     if (['select', 'order', 'on_conflict'].includes(k)) continue
@@ -43,6 +65,8 @@ async function fakeFetch(url, init = {}) {
   const rows = store[table]
   const method = init.method || 'GET'
   const reply = (b, status = 200) => ({ ok: true, status, json: async () => b, text: async () => '' })
+  const bad = unknownColumn(table, u.searchParams, init.body ? [].concat(JSON.parse(init.body)) : [])
+  if (bad) return { ok: false, status: 400, json: async () => ({}), text: async () => `column jobs.${bad} does not exist` }
   if (method === 'GET') return reply(rows.filter(r => matches(r, u.searchParams)).map(r => project(r, u.searchParams.get('select'))))
   if (method === 'PATCH') {
     const hit = rows.filter(r => matches(r, u.searchParams))
@@ -72,12 +96,12 @@ beforeEach(() => {
     ],
     jobs: [
       { id: JOB_A, user_id: USER_A, company: 'Acme', position: 'PM', url: 'https://jobs.acme.com/1?utm_source=x', status: 'todo',
-        date: daysAgo(2), created_at: '2026-12-10T08:00:00', updated_at: '2026-12-10T08:00:00', version: 3,
+        date: daysAgo(2), created_at: '2026-12-10T08:00:00', updated_at: '2026-12-10T08:00:00.123456+00:00',
         extras: { score: 72, cvSaved: { markdown: '# CV', savedAt: '2026-12-10T09:00:00Z' }, contacts: [{ name: 'Sam' }] } },
       { id: JOB_A2, user_id: USER_A, company: 'Globex', position: 'PO', url: 'https://globex.io/j', status: 'todo',
-        date: daysAgo(1), created_at: '2026-12-11T08:00:00', updated_at: '2026-12-11T08:00:00', version: 1, extras: null },
+        date: daysAgo(1), created_at: '2026-12-11T08:00:00', updated_at: '2026-12-11T08:00:00+00:00', extras: null },
       { id: JOB_B, user_id: USER_B, company: 'Initech', position: 'PM', url: 'https://initech.com/j', status: 'todo',
-        date: daysAgo(1), created_at: '2026-12-11T08:00:00', updated_at: '2026-12-11T08:00:00', version: 1, extras: null },
+        date: daysAgo(1), created_at: '2026-12-11T08:00:00', updated_at: '2026-12-11T08:00:00+00:00', extras: null },
     ],
     job_history: [],
     user_metadata: [],
@@ -135,11 +159,13 @@ describe('claim', () => {
     const row = jobA()
     expect(row.extras.autoApply).toMatchObject({ status: 'running', deviceId: 'ama', idempotencyKey: 'c1' })
     expect(row.extras.contacts).toEqual([{ name: 'Sam' }]) // union: untouched keys survive
-    expect(row).toMatchObject({ version: 4, device_id: 'ama' })
-    expect(row.last_modified_at).toMatch(/Z$/)
+    // only columns the live jobs table has (no version / device_id / last_modified_at)
+    expect(Object.keys(row).filter(k => ['version', 'device_id', 'last_modified_at'].includes(k))).toEqual([])
+    expect(row.updated_at).toMatch(/Z$/)
+    const claimedAt = row.updated_at
 
     expect((await post('claim', { jobId: JOB_A, idempotencyKey: 'c1' })).statusCode).toBe(200)
-    expect(jobA().version).toBe(4) // replay: no second write
+    expect(jobA().updated_at).toBe(claimedAt) // replay: no second write
     const again = await post('claim', { jobId: JOB_A, idempotencyKey: 'c2' })
     expect(again.statusCode).toBe(409)
     expect(again.body.error.claim.idempotencyKey).toBe('c1')
@@ -160,10 +186,10 @@ describe('claim', () => {
     expect(jobA().status).toBe('todo')
   })
 
-  it('a racing writer (version moved) gets 409, not a lost update', async () => {
+  it('a racing writer (updated_at moved) gets 409, not a lost update', async () => {
     const real = globalThis.fetch
     globalThis.fetch = vi.fn(async (url, init) => {
-      if (init?.method === 'PATCH' && url.includes('/jobs?')) jobA().version = 99
+      if (init?.method === 'PATCH' && url.includes('/jobs?')) jobA().updated_at = '2026-12-15T11:11:11+00:00'
       return real(url, init)
     })
     expect((await post('claim', { jobId: JOB_A, idempotencyKey: 'c1' })).statusCode).toBe(409)
@@ -185,10 +211,10 @@ describe('result', () => {
     expect(h).toMatchObject({ user_id: USER_A, status: 'sent', note: 'Candidature envoyée par Ama (non confirmée)', device_id: 'ama' })
     expect(h.entry_key).toBe(historyKeyFor(h))
 
-    const version = row.version
+    const writtenAt = row.updated_at
     const replay = await post('result', body)
     expect(replay.body).toEqual(r.body)
-    expect(jobA().version).toBe(version)
+    expect(jobA().updated_at).toBe(writtenAt)
     expect(store.job_history).toHaveLength(1)
     // counted in today's cap
     const list = await call('GET', { action: 'jobs' }, READ_KEY)
@@ -221,7 +247,8 @@ describe('add-job / request-apply', () => {
     const r = await post('add-job', { company: 'Hooli', position: 'PM', url: 'https://www.hooli.com/jobs/7/?utm_campaign=z', source: 'ama' })
     expect(r.statusCode).toBe(200)
     const row = store.jobs.find(j => j.id === r.body.id)
-    expect(row).toMatchObject({ user_id: USER_A, status: 'todo', device_id: 'ama', extras: { addedVia: 'ama' } })
+    expect(row).toMatchObject({ user_id: USER_A, status: 'todo', extras: { addedVia: 'ama' } })
+    expect(row.version).toBeUndefined()
     expect(store.job_history[0]).toMatchObject({ job_id: r.body.id, status: 'todo', show_cv_button: true })
 
     const dup = await post('add-job', { company: 'Hooli', position: 'PM', url: 'https://hooli.com/jobs/7' })

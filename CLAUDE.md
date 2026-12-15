@@ -256,8 +256,10 @@ Read actions (`capabilities`, `jobs`, `job`, `profile`) take any key; `claim` / 
 `request-apply` need an `apply` key (403 otherwise). Eligibility (`applyEligible`, claim) is
 `api/_lib/agentEligibility.js`, a server twin of `autoApplyEligibility` (Paris day, no `addedVia`/age gate) —
 keep its cap / 90-day rule in step with `autoApply.js`. Writes follow the sync rules: `extras` merged into the
-row's blob, `version`+1 used as a compare-and-swap (moved → 409, retry), `device_id:'ama'`, `updated_at` =
-now (the poll selects on it). History rows are upserted under `historyKeyFor`, a **twin of `historyEntryKey`**
+row's blob, `updated_at` = now (the poll selects on it) and used as the compare-and-swap (moved → 409,
+retry). **The live `jobs` table has NO `version` / `device_id` / `last_modified_at`** even though migration
+001 declares them (only `job_history` has them) — selecting or writing one is a PostgREST 400; the test's
+fake DB carries the live column lists. History rows are upserted under `historyKeyFor`, a **twin of `historyEntryKey`**
 (drift test in `useJobs.test.js`) — any other key makes the app upsert a second copy. A `submitted` result
 adds a `sent` entry because status derives from the latest entry. `request-apply` writes `autoApply: null`,
 not `{}` (the app reads any truthy `autoApply` as tried). `result` replays are idempotent on
