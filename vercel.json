@@ -1,5 +1,6 @@
 {
   "rewrites": [
+    { "source": "/api/agent", "destination": "/api/deduplicate?route=agent" },
     { "source": "/api/:path*", "destination": "/api/:path*" },
     { "source": "/privacy-policy", "destination": "/privacy-policy.html" },
     { "source": "/terms-of-service", "destination": "/terms-of-service.html" },

@@ -924,6 +924,22 @@ export const fr = {
     checkPositionAvailabilityHint: 'Vérifier automatiquement si l\'offre est toujours ouverte, ce nombre de jours après candidature (0 = désactivé)',
   },
 
+  // Settings - Agent access (personal API keys, api/agent.js)
+  settingsAgent: {
+    title: 'Accès agent',
+    subtitle: "Clés API personnelles pour un agent externe (lecture de vos candidatures). La clé n'est affichée qu'une fois.",
+    name: 'Nom de la clé',
+    create: 'Créer une clé (lecture)',
+    copyNow: 'Copiez cette clé maintenant, elle ne sera plus affichée :',
+    copy: 'Copier',
+    copied: 'Copié',
+    none: 'Aucune clé active.',
+    revoke: 'Révoquer',
+    lastUsed: 'Dernière utilisation',
+    never: 'jamais',
+    error: "Impossible de gérer les clés (migration 018 appliquée ?)",
+  },
+
   // Settings - API Tab
   settingsAPI: {
     autoApplyTitle: 'Candidature automatique',

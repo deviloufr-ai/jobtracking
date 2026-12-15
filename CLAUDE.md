@@ -21,7 +21,7 @@ prose ("v0.7", "v1.0") are documentation artifacts. Do not trust them.
 | Layer | Choice |
 | --- | --- |
 | Frontend | React 19 + Vite 8 + Tailwind 3 — 69 components, 45 services, 25 hooks |
-| Auth & data | Supabase (Postgres + Auth + RLS) — 15 tables, 18 migration files |
+| Auth & data | Supabase (Postgres + Auth + RLS) — 16 tables, 19 migration files |
 | Local cache | IndexedDB — offline-first, this is the read path |
 | Serverless | Vercel Functions in `/api/` — 12 endpoints (Hobby plan caps functions per deploy; add AI features via the shared `/api/claude` proxy, not new endpoints) |
 | AI | Claude Haiku 4.5 (default) via the `/api/claude` proxy, OR a user-chosen Google Gemini / OpenAI-compatible provider (Groq, OpenRouter…). Claude model pinned by `VITE_CLAUDE_MODEL`; provider abstraction in `api/_lib/aiProvider.js` |
@@ -243,6 +243,20 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
 - **Chrome only** — `manifest.chrome.json` (v1.8.0) adds `debugger`, `notifications`, `webNavigation`. On Firefox
   the app does not even start (version gate above); a stray request still gets `unsupported`. `extension.js` is NOT bumped (no signed build).
 - **Status: not yet validated in a real Chrome** — unit tests only; test on a throwaway posting before relying on it.
+
+### Agent API (external agent, personal keys)
+
+`/api/agent?action=…` for an external agent (spec: `spec-api-smartjobtracker-ama.md`). **Not its own
+function**: `vercel.json` rewrites `/api/agent` → `/api/deduplicate?route=agent`, which hands off to
+`api/_lib/agent.js` before CORS (12-function cap). Keys `sjt_<read|apply>_<secret>` live hashed (sha256) in
+`agent_api_keys` (migration 018, RLS on, no policy); the app manages them only via the security-definer
+RPCs `agent_key_create` / `agent_key_revoke` / `agent_key_list` (Settings → API → "Accès agent", read keys
+only for now). The handler uses the service role, so **every user query goes through `db(userId)`**, which
+adds the `user_id` filter. Phase 1 ships read actions only (`capabilities`, `jobs`, `job`, `profile`);
+`claim` / `result` / `add-job` / `request-apply` answer 403 to a read key, 501 to an apply key. Eligibility
+(`applyEligible`) is `api/_lib/agentEligibility.js`, a server twin of `autoApplyEligibility` (Paris day,
+no `addedVia`/age gate) — keep its cap / 90-day rule in step with `autoApply.js`. Call it on
+`https://www.smartjobtracker.com`: the apex 308-redirects and clients drop `Authorization` across hosts.
 
 ### AI cost gate
 

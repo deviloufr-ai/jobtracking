@@ -1309,6 +1309,22 @@ export const en = {
     syncError: '❌ Failed to sync automation settings. Please check your connection.',
   },
 
+  // Settings - Agent access (personal API keys, api/agent.js)
+  settingsAgent: {
+    title: 'Agent access',
+    subtitle: 'Personal API keys for an external agent (read access to your applications). The key is shown only once.',
+    name: 'Key name',
+    create: 'Create a key (read)',
+    copyNow: 'Copy this key now, it will not be shown again:',
+    copy: 'Copy',
+    copied: 'Copied',
+    none: 'No active key.',
+    revoke: 'Revoke',
+    lastUsed: 'Last used',
+    never: 'never',
+    error: 'Could not manage keys (is migration 018 applied?)',
+  },
+
   // Settings - API Tab
   settingsAPI: {
     autoApplyTitle: 'Auto-apply',

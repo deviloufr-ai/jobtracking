@@ -9,6 +9,7 @@ import { EXTENSION_XPI_PATH } from '../constants/extension'
 import { useJobs, findDuplicateJob } from '../hooks/useJobs'
 import { localDateISO } from '../utils/localDate'
 import { useLanguage } from '../hooks/useLanguage'
+import AgentAccess from './AgentAccess'
 import { useCVs } from '../hooks/useCVs'
 import CVManager from './CVManager'
 import CVGenerationSettings from './CVGenerationSettings'
@@ -1158,6 +1159,10 @@ export default function Settings({ jobs, syncUserId, onMergeDuplicates, onUpdate
                       <p>{t('settingsAPI.securityAnswer')}</p>
                     </div>
                   </div>
+                </Card>
+
+                <Card title={t('settingsAgent.title')} subtitle={t('settingsAgent.subtitle')}>
+                  <AgentAccess />
                 </Card>
               </>
             )}

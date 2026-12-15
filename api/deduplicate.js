@@ -1,6 +1,10 @@
 import { applyCors } from './_lib/http.js'
+import agentHandler from './_lib/agent.js'
 
 export default async function handler(req, res) {
+  // /api/agent is rewritten here (vercel.json): api/ is at the Hobby 12-function cap.
+  // Checked before CORS on purpose — the agent API is server-to-server only.
+  if (req.query?.route === 'agent') return agentHandler(req, res)
   if (applyCors(req, res, 'POST, OPTIONS')) return
   if (req.method !== 'POST') { return res.status(405).json({ error: 'Method not allowed' }) }
   try {
