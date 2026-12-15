@@ -1,5 +1,6 @@
 // Settings → API: personal keys for an external agent (api/agent.js, migration 018).
-// Phase 1 = read keys only; the plaintext key comes back once from agent_key_create.
+// read = view only; apply = read + claim/result/add-job/request-apply. The plaintext key
+// comes back once from agent_key_create.
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '../services/supabase'
 import { useLanguage } from '../hooks/useLanguage'
@@ -8,6 +9,7 @@ export default function AgentAccess() {
   const { t } = useLanguage()
   const [keys, setKeys] = useState([])
   const [name, setName] = useState('ama-read')
+  const [scope, setScope] = useState('read')
   const [fresh, setFresh] = useState(null)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState(false)
@@ -21,7 +23,7 @@ export default function AgentAccess() {
 
   const create = async () => {
     setBusy(true)
-    const { data, error: err } = await supabase.rpc('agent_key_create', { p_name: name.trim(), p_scope: 'read' })
+    const { data, error: err } = await supabase.rpc('agent_key_create', { p_name: name.trim(), p_scope: scope })
     setBusy(false)
     setError(!!err)
     if (err) return
@@ -47,6 +49,13 @@ export default function AgentAccess() {
         <input id="agent-key-name" value={name} maxLength={100} onChange={e => setName(e.target.value)}
           placeholder={t('settingsAgent.name')}
           className="flex-1 min-w-0 px-3 py-2 text-sm border border-gray-300 rounded-lg" />
+        <label className="sr-only" htmlFor="agent-key-scope">{t('settingsAgent.scope')}</label>
+        <select id="agent-key-scope" value={scope}
+          onChange={e => { setScope(e.target.value); if (/^ama-(read|apply)$/.test(name)) setName(`ama-${e.target.value}`) }}
+          className="px-2 py-2 text-sm border border-gray-300 rounded-lg">
+          <option value="read">{t('settingsAgent.scopeRead')}</option>
+          <option value="apply">{t('settingsAgent.scopeApply')}</option>
+        </select>
         <button type="button" onClick={create} disabled={busy || !name.trim()}
           className="px-3 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50">
           {t('settingsAgent.create')}

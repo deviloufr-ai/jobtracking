@@ -1,82 +1,255 @@
 // @vitest-environment node
 import crypto from 'node:crypto'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import handler from './agent.js'
+import handler, { historyKeyFor, normalizeJobUrl } from './agent.js'
 import { agentEligibility, countSubmittedToday } from './agentEligibility.js'
 
 const USER_A = '11111111-1111-4111-8111-111111111111'
+const USER_B = '22222222-2222-4222-8222-222222222222'
+const JOB_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const JOB_A2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
+const JOB_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const READ_KEY = 'sjt_read_' + 'a'.repeat(43)
 const APPLY_KEY = 'sjt_apply_' + 'b'.repeat(43)
 const REVOKED_KEY = 'sjt_read_' + 'c'.repeat(43)
+const RATE_KEY = 'sjt_read_' + 'd'.repeat(43)
 const sha = (k) => crypto.createHash('sha256').update(k).digest('hex')
-const KEYS = {
-  [sha(READ_KEY)]: { id: 'k-read', user_id: USER_A, scope: 'read', revoked_at: null },
-  [sha(APPLY_KEY)]: { id: 'k-apply', user_id: USER_A, scope: 'apply', revoked_at: null },
-  [sha(REVOKED_KEY)]: { id: 'k-rev', user_id: USER_A, scope: 'read', revoked_at: '2026-12-01T00:00:00' },
+
+// Minimal in-memory PostgREST: eq / is.null / not.is.null filters, `alias:col->a->>b`
+// selects, PATCH returning the matched rows, POST with on_conflict merge.
+let store
+function matches(row, params) {
+  for (const [k, v] of params) {
+    if (['select', 'order', 'on_conflict'].includes(k)) continue
+    if (v === 'is.null' && row[k] != null) return false
+    if (v === 'not.is.null' && row[k] == null) return false
+    if (v.startsWith('eq.') && String(row[k]) !== v.slice(3)) return false
+  }
+  return true
+}
+function project(row, select) {
+  if (!select || select === '*') return structuredClone(row)
+  const out = {}
+  for (const item of select.split(',')) {
+    const [alias, expr] = item.includes(':') ? item.split(':') : [item, item]
+    const [col, ...path] = expr.split(/->>?/)
+    out[alias] = path.reduce((v, p) => (v == null ? null : v[p] ?? null), row[col] ?? null)
+  }
+  return structuredClone(out)
+}
+async function fakeFetch(url, init = {}) {
+  const u = new URL(url)
+  const table = u.pathname.split('/').pop()
+  const rows = store[table]
+  const method = init.method || 'GET'
+  const reply = (b, status = 200) => ({ ok: true, status, json: async () => b, text: async () => '' })
+  if (method === 'GET') return reply(rows.filter(r => matches(r, u.searchParams)).map(r => project(r, u.searchParams.get('select'))))
+  if (method === 'PATCH') {
+    const hit = rows.filter(r => matches(r, u.searchParams))
+    hit.forEach(r => Object.assign(r, JSON.parse(init.body)))
+    return init.headers?.Prefer?.includes('minimal') ? reply(null, 204) : reply(structuredClone(hit))
+  }
+  const conflict = u.searchParams.get('on_conflict')?.split(',')
+  for (const r of JSON.parse(init.body)) {
+    const dup = conflict && rows.find(x => conflict.every(c => x[c] === r[c]))
+    if (dup) Object.assign(dup, r)
+    else rows.push(r)
+  }
+  return reply([])
 }
 
-let calls
+const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10)
+
 beforeEach(() => {
   process.env.SUPABASE_URL = 'https://db.test'
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'service'
-  calls = []
-  globalThis.fetch = vi.fn(async (url, init = {}) => {
-    calls.push(url)
-    const u = new URL(url)
-    const json = (b) => ({ ok: true, status: 200, json: async () => b, text: async () => '' })
-    if (u.pathname.endsWith('/agent_api_keys') && (init.method || 'GET') === 'GET') {
-      const hash = u.searchParams.get('key_hash').slice(3)
-      return json(KEYS[hash] ? [{ ...KEYS[hash], key_hash: hash }] : [])
-    }
-    if (init.method === 'PATCH') return { ok: true, status: 204, json: async () => null, text: async () => '' }
-    if (u.pathname.endsWith('/jobs')) {
-      return json([{ id: 'j1', company: 'Acme', position: 'PM', url: 'https://x', status: 'todo', date: '2026-12-10', created_at: '2026-12-10T08:00:00', updated_at: '2026-12-10T08:00:00', score: 72 }])
-    }
-    return json([])
-  })
+  store = {
+    agent_api_keys: [
+      { id: 'k-read', user_id: USER_A, scope: 'read', key_hash: sha(READ_KEY), revoked_at: null },
+      { id: 'k-apply', user_id: USER_A, scope: 'apply', key_hash: sha(APPLY_KEY), revoked_at: null },
+      { id: 'k-rev', user_id: USER_A, scope: 'read', key_hash: sha(REVOKED_KEY), revoked_at: '2026-12-01T00:00:00' },
+      { id: 'k-rate', user_id: USER_A, scope: 'read', key_hash: sha(RATE_KEY), revoked_at: null },
+    ],
+    jobs: [
+      { id: JOB_A, user_id: USER_A, company: 'Acme', position: 'PM', url: 'https://jobs.acme.com/1?utm_source=x', status: 'todo',
+        date: daysAgo(2), created_at: '2026-12-10T08:00:00', updated_at: '2026-12-10T08:00:00', version: 3,
+        extras: { score: 72, cvSaved: { markdown: '# CV', savedAt: '2026-12-10T09:00:00Z' }, contacts: [{ name: 'Sam' }] } },
+      { id: JOB_A2, user_id: USER_A, company: 'Globex', position: 'PO', url: 'https://globex.io/j', status: 'todo',
+        date: daysAgo(1), created_at: '2026-12-11T08:00:00', updated_at: '2026-12-11T08:00:00', version: 1, extras: null },
+      { id: JOB_B, user_id: USER_B, company: 'Initech', position: 'PM', url: 'https://initech.com/j', status: 'todo',
+        date: daysAgo(1), created_at: '2026-12-11T08:00:00', updated_at: '2026-12-11T08:00:00', version: 1, extras: null },
+    ],
+    job_history: [],
+    user_metadata: [],
+    cvs: [],
+  }
+  globalThis.fetch = vi.fn(fakeFetch)
 })
 
-function call(method, query, key) {
+function call(method, query, key, body) {
   const res = { statusCode: 0, headers: {}, body: null }
   res.status = (c) => { res.statusCode = c; return res }
   res.json = (b) => { res.body = b; return res }
   res.setHeader = (k, v) => { res.headers[k] = v }
-  return handler({ method, query, headers: key ? { authorization: `Bearer ${key}` } : {} }, res).then(() => res)
+  return handler({ method, query, body, headers: key ? { authorization: `Bearer ${key}` } : {} }, res).then(() => res)
 }
+const post = (action, body) => call('POST', { action }, APPLY_KEY, body)
+const jobA = () => store.jobs.find(j => j.id === JOB_A)
 
-describe('api/agent auth', () => {
+describe('api/agent auth + isolation', () => {
   it('401 without a key, with a malformed key, and with a revoked key', async () => {
     expect((await call('GET', { action: 'jobs' })).statusCode).toBe(401)
     expect((await call('GET', { action: 'jobs' }, 'sjt_read_short')).statusCode).toBe(401)
     expect((await call('GET', { action: 'jobs' }, REVOKED_KEY)).statusCode).toBe(401)
   })
 
-  it('403 for a read key on an apply action, 501 for an apply key (phase 1)', async () => {
-    const r = await call('POST', { action: 'claim' }, READ_KEY)
+  it('403 for a read key on an apply action', async () => {
+    const r = await call('POST', { action: 'claim' }, READ_KEY, { jobId: JOB_A, idempotencyKey: 'k' })
     expect(r.statusCode).toBe(403)
     expect(r.body.error.code).toBe('forbidden_scope')
-    expect((await call('POST', { action: 'claim' }, APPLY_KEY)).statusCode).toBe(501)
+    expect(jobA().extras.autoApply).toBeUndefined()
   })
 
-  it('every user-data query is filtered by the key owner', async () => {
+  it("lists only the key owner's jobs, and never touches another user's job", async () => {
     const r = await call('GET', { action: 'jobs', status: 'todo' }, READ_KEY)
-    expect(r.statusCode).toBe(200)
-    expect(r.body.jobs[0]).toMatchObject({ id: 'j1', scoreVerdict: 'good', applyEligible: true, createdAt: '2026-12-10T08:00:00Z' })
-    const dataCalls = calls.filter(c => /\/(jobs|job_history|cvs|user_metadata)\?/.test(c))
-    expect(dataCalls.length).toBeGreaterThan(0)
-    for (const c of dataCalls) expect(c).toContain(`user_id=eq.${USER_A}`)
+    expect(r.body.jobs.map(j => j.id).sort()).toEqual([JOB_A, JOB_A2].sort())
+    expect(r.body.jobs.find(j => j.id === JOB_A)).toMatchObject({ scoreVerdict: 'good', hasTailoredCv: true, applyEligible: true })
+    for (const c of fetch.mock.calls.map(([u]) => u).filter(u => /\/(jobs|job_history)\?/.test(u))) {
+      expect(c).toContain(`user_id=eq.${USER_A}`)
+    }
+    expect((await call('GET', { action: 'job', id: JOB_B }, READ_KEY)).statusCode).toBe(404)
+    expect((await post('claim', { jobId: JOB_B, idempotencyKey: 'k' })).statusCode).toBe(404)
+    expect(store.jobs.find(j => j.id === JOB_B).extras).toBeNull()
   })
 
   it('rejects a non-uuid job id before querying', async () => {
-    const r = await call('GET', { action: 'job', id: '1,user_id.neq.x' }, READ_KEY)
-    expect(r.statusCode).toBe(400)
+    expect((await call('GET', { action: 'job', id: '1,user_id.neq.x' }, READ_KEY)).statusCode).toBe(400)
+  })
+})
+
+describe('claim', () => {
+  it('claims with a sync-compatible union write, replays idempotently, 409s a second claimer', async () => {
+    const r = await post('claim', { jobId: JOB_A, idempotencyKey: 'c1' })
+    expect(r.statusCode).toBe(200)
+    expect(r.body.cvSaved.markdown).toBe('# CV')
+    const row = jobA()
+    expect(row.extras.autoApply).toMatchObject({ status: 'running', deviceId: 'ama', idempotencyKey: 'c1' })
+    expect(row.extras.contacts).toEqual([{ name: 'Sam' }]) // union: untouched keys survive
+    expect(row).toMatchObject({ version: 4, device_id: 'ama' })
+    expect(row.last_modified_at).toMatch(/Z$/)
+
+    expect((await post('claim', { jobId: JOB_A, idempotencyKey: 'c1' })).statusCode).toBe(200)
+    expect(jobA().version).toBe(4) // replay: no second write
+    const again = await post('claim', { jobId: JOB_A, idempotencyKey: 'c2' })
+    expect(again.statusCode).toBe(409)
+    expect(again.body.error.claim.idempotencyKey).toBe('c1')
   })
 
-  it('rate-limits at 60 requests per minute per key', async () => {
-    let last
-    for (let i = 0; i < 61; i++) last = await call('GET', { action: 'capabilities' }, APPLY_KEY)
-    expect(last.statusCode).toBe(429)
+  it('retakes a stale claim from another device', async () => {
+    jobA().extras.autoApply = { status: 'running', deviceId: 'laptop', startedAt: new Date(Date.now() - 31 * 60000).toISOString() }
+    expect((await post('claim', { jobId: JOB_A, idempotencyKey: 'c1' })).statusCode).toBe(200)
+    expect(jobA().extras.autoApply.deviceId).toBe('ama')
   })
+
+  it('company cooldown → 422 and the app\'s blocked marker, status untouched', async () => {
+    store.jobs.push({ id: 'old', user_id: USER_A, company: 'Acme', status: 'sent', date: daysAgo(10), extras: { sentAt: daysAgo(10) } })
+    const r = await post('claim', { jobId: JOB_A, idempotencyKey: 'c1' })
+    expect(r.statusCode).toBe(422)
+    expect(r.body.error.ineligibleReason).toBe('company_cooldown')
+    expect(jobA().extras.autoApply).toMatchObject({ status: 'blocked', reason: 'already_applied' })
+    expect(jobA().status).toBe('todo')
+  })
+
+  it('a racing writer (version moved) gets 409, not a lost update', async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = vi.fn(async (url, init) => {
+      if (init?.method === 'PATCH' && url.includes('/jobs?')) jobA().version = 99
+      return real(url, init)
+    })
+    expect((await post('claim', { jobId: JOB_A, idempotencyKey: 'c1' })).statusCode).toBe(409)
+    expect(jobA().extras.autoApply).toBeUndefined()
+  })
+})
+
+describe('result', () => {
+  it('submitted → sent + history keyed like the app; replay has no double effect', async () => {
+    await post('claim', { jobId: JOB_A, idempotencyKey: 'c1' })
+    const body = { jobId: JOB_A, idempotencyKey: 'r1', status: 'submitted', afterSubmit: true }
+    const r = await post('result', body)
+    expect(r.statusCode).toBe(200)
+    const row = jobA()
+    expect(row.status).toBe('sent')
+    expect(row.extras).toMatchObject({ sentAt: expect.any(String), cvSaved: { markdown: '# CV' }, autoApply: { status: 'submitted', afterSubmit: true, finishedAt: expect.any(String) } })
+    expect(store.job_history).toHaveLength(1)
+    const h = store.job_history[0]
+    expect(h).toMatchObject({ user_id: USER_A, status: 'sent', note: 'Candidature envoyée par Ama (non confirmée)', device_id: 'ama' })
+    expect(h.entry_key).toBe(historyKeyFor(h))
+
+    const version = row.version
+    const replay = await post('result', body)
+    expect(replay.body).toEqual(r.body)
+    expect(jobA().version).toBe(version)
+    expect(store.job_history).toHaveLength(1)
+    // counted in today's cap
+    const list = await call('GET', { action: 'jobs' }, READ_KEY)
+    expect(countSubmittedToday(list.body.jobs, new Date())).toBe(1)
+  })
+
+  it('blocked keeps the job todo; history only with a note', async () => {
+    await post('claim', { jobId: JOB_A, idempotencyKey: 'c1' })
+    await post('result', { jobId: JOB_A, idempotencyKey: 'r1', status: 'blocked', reason: 'captcha' })
+    expect(jobA().status).toBe('todo')
+    expect(jobA().extras.autoApply).toMatchObject({ status: 'blocked', reason: 'captcha' })
+    expect(store.job_history).toHaveLength(0)
+  })
+
+  it('409 without an ama claim; 400 on a bad status', async () => {
+    expect((await post('result', { jobId: JOB_A, idempotencyKey: 'r1', status: 'submitted' })).statusCode).toBe(409)
+    expect((await post('result', { jobId: JOB_A, idempotencyKey: 'r1', status: 'sent' })).statusCode).toBe(400)
+    expect(jobA().status).toBe('todo')
+  })
+
+  it('a late submitted overrides a claim the app failed as stale', async () => {
+    jobA().extras.autoApply = { status: 'failed', reason: 'stale', deviceId: 'ama' }
+    expect((await post('result', { jobId: JOB_A, idempotencyKey: 'r1', status: 'submitted' })).statusCode).toBe(200)
+    expect(jobA().status).toBe('sent')
+  })
+})
+
+describe('add-job / request-apply', () => {
+  it('adds a todo job from ama with its first history entry, dedups by normalized URL', async () => {
+    const r = await post('add-job', { company: 'Hooli', position: 'PM', url: 'https://www.hooli.com/jobs/7/?utm_campaign=z', source: 'ama' })
+    expect(r.statusCode).toBe(200)
+    const row = store.jobs.find(j => j.id === r.body.id)
+    expect(row).toMatchObject({ user_id: USER_A, status: 'todo', device_id: 'ama', extras: { addedVia: 'ama' } })
+    expect(store.job_history[0]).toMatchObject({ job_id: r.body.id, status: 'todo', show_cv_button: true })
+
+    const dup = await post('add-job', { company: 'Hooli', position: 'PM', url: 'https://hooli.com/jobs/7' })
+    expect(dup.statusCode).toBe(409)
+    expect(dup.body.error.jobId).toBe(r.body.id)
+    expect((await post('add-job', { company: 'X', position: 'Y', url: 'javascript:alert(1)' })).statusCode).toBe(400)
+  })
+
+  it('sets autoApplyRequestedAt and clears a failed autoApply', async () => {
+    jobA().extras.autoApply = { status: 'failed', reason: 'timeout' }
+    const r = await post('request-apply', { jobId: JOB_A })
+    expect(r.statusCode).toBe(200)
+    expect(jobA().extras.autoApply).toBeNull()
+    expect(jobA().extras.autoApplyRequestedAt).toBe(r.body.autoApplyRequestedAt)
+    jobA().status = 'sent'
+    expect((await post('request-apply', { jobId: JOB_A })).body.error.ineligibleReason).toBe('not_todo')
+  })
+})
+
+it('rate-limits at 60 requests per minute per key', async () => {
+  let last
+  for (let i = 0; i < 61; i++) last = await call('GET', { action: 'capabilities' }, RATE_KEY)
+  expect(last.statusCode).toBe(429)
+})
+
+it('normalizeJobUrl keeps id params, drops tracking', () => {
+  expect(normalizeJobUrl('https://www.x.com/a/?utm_source=1&gh_jid=5')).toBe('x.com/a?gh_jid=5')
+  expect(normalizeJobUrl('https://x.com/a?gh_jid=6')).not.toBe(normalizeJobUrl('https://x.com/a?gh_jid=5'))
 })
 
 describe('agentEligibility', () => {
@@ -86,7 +259,6 @@ describe('agentEligibility', () => {
   it('daily cap counts sends of the Paris day', () => {
     const sent = Array.from({ length: 10 }, (_, i) => ({ id: `s${i}`, company: `Other${i}`, status: 'sent', date: '2026-12-15',
       autoApply: { status: 'submitted', finishedAt: '2026-12-15T08:00:00Z' } }))
-    expect(countSubmittedToday(sent, now)).toBe(10)
     expect(agentEligibility(job, [job, ...sent], now).reason).toBe('daily_cap')
     // 23:30 UTC on the 14th is already the 15th in Paris
     expect(countSubmittedToday([{ autoApply: { status: 'submitted', finishedAt: '2026-12-14T23:30:00Z' } }], now)).toBe(1)

@@ -250,12 +250,18 @@ useAutoApply (app) -> jobtrackr-apply-request -> add-on background agent loop ->
 function**: `vercel.json` rewrites `/api/agent` → `/api/deduplicate?route=agent`, which hands off to
 `api/_lib/agent.js` before CORS (12-function cap). Keys `sjt_<read|apply>_<secret>` live hashed (sha256) in
 `agent_api_keys` (migration 018, RLS on, no policy); the app manages them only via the security-definer
-RPCs `agent_key_create` / `agent_key_revoke` / `agent_key_list` (Settings → API → "Accès agent", read keys
-only for now). The handler uses the service role, so **every user query goes through `db(userId)`**, which
-adds the `user_id` filter. Phase 1 ships read actions only (`capabilities`, `jobs`, `job`, `profile`);
-`claim` / `result` / `add-job` / `request-apply` answer 403 to a read key, 501 to an apply key. Eligibility
-(`applyEligible`) is `api/_lib/agentEligibility.js`, a server twin of `autoApplyEligibility` (Paris day,
-no `addedVia`/age gate) — keep its cap / 90-day rule in step with `autoApply.js`. Call it on
+RPCs `agent_key_create` / `agent_key_revoke` / `agent_key_list` (Settings → API → "Accès agent"). The handler
+uses the service role, so **every user query goes through `db(userId)`**, which adds the `user_id` filter.
+Read actions (`capabilities`, `jobs`, `job`, `profile`) take any key; `claim` / `result` / `add-job` /
+`request-apply` need an `apply` key (403 otherwise). Eligibility (`applyEligible`, claim) is
+`api/_lib/agentEligibility.js`, a server twin of `autoApplyEligibility` (Paris day, no `addedVia`/age gate) —
+keep its cap / 90-day rule in step with `autoApply.js`. Writes follow the sync rules: `extras` merged into the
+row's blob, `version`+1 used as a compare-and-swap (moved → 409, retry), `device_id:'ama'`, `updated_at` =
+now (the poll selects on it). History rows are upserted under `historyKeyFor`, a **twin of `historyEntryKey`**
+(drift test in `useJobs.test.js`) — any other key makes the app upsert a second copy. A `submitted` result
+adds a `sent` entry because status derives from the latest entry. `request-apply` writes `autoApply: null`,
+not `{}` (the app reads any truthy `autoApply` as tried). `result` replays are idempotent on
+`autoApply.idempotencyKey`. Call it on
 `https://www.smartjobtracker.com`: the apex 308-redirects and clients drop `Authorization` across hosts.
 
 ### AI cost gate

@@ -1312,9 +1312,12 @@ export const en = {
   // Settings - Agent access (personal API keys, api/agent.js)
   settingsAgent: {
     title: 'Agent access',
-    subtitle: 'Personal API keys for an external agent (read access to your applications). The key is shown only once.',
+    subtitle: 'Personal API keys for an external agent (read your applications; "apply" also lets it apply and report the result). The key is shown only once.',
     name: 'Key name',
-    create: 'Create a key (read)',
+    create: 'Create a key',
+    scope: 'Access',
+    scopeRead: 'Read',
+    scopeApply: 'Read + apply',
     copyNow: 'Copy this key now, it will not be shown again:',
     copy: 'Copy',
     copied: 'Copied',

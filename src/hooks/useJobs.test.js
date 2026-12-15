@@ -560,3 +560,16 @@ describe('mergeHistoryBySameDayTopic — outcome survives the merge', () => {
     expect(out[0].status).toBe('reviewing')
   })
 })
+
+// api/_lib/agent.js writes history rows server-side under its own twin of the key; a
+// drift would make the app upsert a second copy of every entry the agent API wrote.
+describe('agent API history key twin', () => {
+  it('matches historyEntryKey for non-Gmail entries', async () => {
+    const { historyKeyFor } = await import('../../api/_lib/agent.js')
+    for (const e of [
+      { date: '2026-12-15', status: 'sent', note: 'Candidature envoyée par Ama (non confirmée) — Lien  OK ✓' },
+      { date: '2026-12-15T10:20:00Z', status: 'todo', note: 'Offre trouvée — prête à postuler' },
+      { date: '2026-12-15', status: 'todo', note: 'x'.repeat(300) },
+    ]) expect(historyKeyFor(e)).toBe(historyEntryKey(e))
+  })
+})

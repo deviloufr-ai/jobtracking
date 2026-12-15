@@ -927,9 +927,12 @@ export const fr = {
   // Settings - Agent access (personal API keys, api/agent.js)
   settingsAgent: {
     title: 'Accès agent',
-    subtitle: "Clés API personnelles pour un agent externe (lecture de vos candidatures). La clé n'est affichée qu'une fois.",
+    subtitle: "Clés API personnelles pour un agent externe (lecture de vos candidatures ; « candidature » lui permet aussi de postuler et de rapporter le résultat). La clé n'est affichée qu'une fois.",
     name: 'Nom de la clé',
-    create: 'Créer une clé (lecture)',
+    create: 'Créer une clé',
+    scope: 'Droits',
+    scopeRead: 'Lecture',
+    scopeApply: 'Lecture + candidature',
     copyNow: 'Copiez cette clé maintenant, elle ne sera plus affichée :',
     copy: 'Copier',
     copied: 'Copié',

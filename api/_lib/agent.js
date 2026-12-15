@@ -1,22 +1,31 @@
 // Personal-key API for an external agent (spec: spec-api-smartjobtracker-ama.md).
 // Served at /api/agent via a vercel.json rewrite into api/deduplicate.js (api/ is at the
-// Hobby 12-function cap), routed by ?action=. Phase 1 = read actions;
-// the apply-scope POST actions (claim/result/add-job/request-apply) are not built yet.
+// Hobby 12-function cap), routed by ?action=. Read actions: any key. Apply actions
+// (claim / result / add-job / request-apply): apply key only.
 //
 // SECURITY: every Supabase call uses the service role, which BYPASSES RLS. All user
 // data goes through db(userId), which adds the user_id filter itself — never query
 // a user table with rest() directly. No CORS: server-to-server only.
+//
+// SYNC: writes must survive the devices' poll (CLAUDE.md "Sync engine"): extras merged
+// into the row's current blob, version + 1, device_id 'ama', last_modified_at/updated_at
+// = now (UTC, the poll picks rows by updated_at), history UPSERTED on the app's own
+// historyEntryKey, no DELETE ever.
 import crypto from 'node:crypto'
 import { rateLimit } from './http.js'
-import { agentEligibility, DAILY_APPLY_CAP, COMPANY_COOLDOWN_DAYS, TIMEZONE } from './agentEligibility.js'
+import { agentEligibility, parisDay, STALE_MS, DAILY_APPLY_CAP, COMPANY_COOLDOWN_DAYS, TIMEZONE } from './agentEligibility.js'
 
 const STATUSES = ['todo', 'sent', 'reviewing', 'interview', 'done', 'waiting', 'offer', 'rejected', 'rejected_ats', 'cancelled', 'archived']
 const READ_ACTIONS = ['capabilities', 'jobs', 'job', 'profile']
 const APPLY_ACTIONS = ['claim', 'result', 'add-job', 'request-apply']
+const RESULT_STATUSES = ['submitted', 'blocked', 'failed']
+const RESULT_REASONS = ['closed', 'no_jd', 'missing_info', 'captcha', 'login_required', 'already_applied', 'timeout', 'other']
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const KEY_RE = /^sjt_(read|apply)_[A-Za-z0-9_-]{43}$/
+const DEVICE = 'ama'
 
 const fail = (res, status, code, message, extra) => res.status(status).json({ error: { code, message, ...extra } })
+const err = (status, code, message, extra) => ({ error: [status, code, message, extra] })
 
 function config() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
@@ -36,7 +45,18 @@ async function rest(cfg, path, init = {}) {
 // The only door to user data: the user_id filter is imposed here, not by callers.
 function db(cfg, userId) {
   if (!UUID_RE.test(userId)) throw new Error('bad user id')
-  return { select: (table, query) => rest(cfg, `${table}?user_id=eq.${userId}&${query}`) }
+  const f = `user_id=eq.${userId}`
+  return {
+    select: (table, query) => rest(cfg, `${table}?${f}&${query}`),
+    update: (table, query, body) => rest(cfg, `${table}?${f}&${query}`, {
+      method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ ...body, user_id: userId }),
+    }),
+    insert: (table, rows, onConflict) => rest(cfg, `${table}${onConflict ? `?on_conflict=${onConflict}` : ''}`, {
+      method: 'POST',
+      headers: { Prefer: `${onConflict ? 'resolution=merge-duplicates,' : ''}return=representation` },
+      body: JSON.stringify([].concat(rows).map(r => ({ ...r, user_id: userId }))),
+    }),
+  }
 }
 
 async function authenticate(cfg, req) {
@@ -53,6 +73,29 @@ async function authenticate(cfg, req) {
 // Postgres `timestamp` (no tz) comes back offset-less; it is stored as UTC.
 const isoZ = (t) => (t ? (/[Zz]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t}Z`) : null)
 const verdictOf = (s) => (typeof s !== 'number' ? null : s >= 80 ? 'strong' : s >= 60 ? 'good' : s >= 40 ? 'partial' : 'weak')
+const wentOut = (a) => a?.status === 'submitted' || a?.afterSubmit === true
+const str = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.length <= max
+
+// Twin of useJobs.js historyEntryKey for a non-Gmail entry (drift-tested in useJobs.test.js):
+// the app upserts its own copy of the entry under this key, so a different key = duplicate row.
+export function historyKeyFor({ date, status, note }) {
+  const n = (note || '').replace(/\s*✓\s*$/, '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 120)
+  return `${String(date || '').split('T')[0]}||${status || ''}||${n}`
+}
+
+// Same posting = same host (minus www) + path + non-tracking query params.
+export function normalizeJobUrl(raw) {
+  try {
+    const u = new URL(raw)
+    const params = [...u.searchParams]
+      .filter(([k]) => !/^(utm_.*|ref|refid|trk.*|tracking.*|source|src|from)$/i.test(k))
+      .sort(([a], [b]) => a.localeCompare(b))
+    const q = new URLSearchParams(params).toString()
+    return `${u.hostname.toLowerCase().replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}${q ? `?${q}` : ''}`
+  } catch {
+    return null
+  }
+}
 
 // Light columns of every job (eligibility needs them all: daily cap, company rule).
 // shortcut: relies on PostgREST max-rows (1000 on Supabase); paginate past that.
@@ -64,6 +107,9 @@ const LIGHT = [
   // savedAt is set on every cvSaved / letterSaved write: presence without the blob.
   'cvSavedAt:extras->cvSaved->>savedAt', 'letterSavedAt:extras->letterSaved->>savedAt',
 ].join(',')
+
+const allJobs = (u) => u.select('jobs', `select=${LIGHT}&order=date.desc,created_at.desc`)
+const fetchRow = async (u, id) => (await u.select('jobs', `id=eq.${id}&select=id,status,url,version,extras`))[0] || null
 
 function listItem(j, all, now) {
   const e = agentEligibility(j, all, now)
@@ -79,15 +125,45 @@ function listItem(j, all, now) {
   }
 }
 
+// Union write of one job row. false = the row changed since it was read (version moved).
+async function writeJob(u, row, now, { columns = {}, extras = {} }) {
+  const nowZ = now.toISOString()
+  const base = row.extras && typeof row.extras === 'object' && !Array.isArray(row.extras) ? row.extras : {}
+  const sameVersion = row.version == null ? 'version=is.null' : `version=eq.${row.version}`
+  const out = await u.update('jobs', `id=eq.${row.id}&${sameVersion}`, {
+    ...columns,
+    extras: { ...base, ...extras },
+    version: (row.version || 1) + 1,
+    device_id: DEVICE,
+    last_modified_at: nowZ,
+    updated_at: nowZ,
+  })
+  return out.length > 0
+}
+
+const writeHistory = (u, jobId, entry) => u.insert('job_history', {
+  job_id: jobId,
+  entry_key: historyKeyFor(entry),
+  date: entry.date,
+  status: entry.status,
+  note: entry.note,
+  offer_url: entry.offerUrl || null,
+  show_cv_button: !!entry.showCVButton,
+  version: 1,
+  device_id: DEVICE,
+}, 'job_id,entry_key')
+
+const CONCURRENT = err(409, 'conflict', 'the job changed while writing, retry')
+
 async function listJobs(u, q, now) {
-  if (q.status && !STATUSES.includes(q.status)) return { error: [400, 'bad_request', 'unknown status'] }
+  if (q.status && !STATUSES.includes(q.status)) return err(400, 'bad_request', 'unknown status')
   const limit = Math.min(200, Math.max(1, parseInt(q.limit, 10) || 50))
   let since = null
   if (q.since) {
     since = Date.parse(q.since)
-    if (isNaN(since)) return { error: [400, 'bad_request', 'since must be an ISO date'] }
+    if (isNaN(since)) return err(400, 'bad_request', 'since must be an ISO date')
   }
-  const all = await u.select('jobs', `select=${LIGHT}&order=date.desc,created_at.desc`)
+  const all = await allJobs(u)
   const jobs = all
     .filter(j => !q.status || j.status === q.status)
     .filter(j => since === null || Date.parse(isoZ(j.updated_at)) >= since)
@@ -97,16 +173,16 @@ async function listJobs(u, q, now) {
 }
 
 async function jobDetail(u, id, now) {
-  if (!UUID_RE.test(id || '')) return { error: [400, 'bad_request', 'id must be a uuid'] }
+  if (!UUID_RE.test(id || '')) return err(400, 'bad_request', 'id must be a uuid')
   const [all, rows, history] = await Promise.all([
-    u.select('jobs', `select=${LIGHT}`),
+    allJobs(u),
     u.select('jobs', `id=eq.${id}&select=id,company,position,url,status,date,notes,job_description,extras`),
     u.select('job_history', `job_id=eq.${id}&select=date,status,note&order=date.asc`),
   ])
   const row = rows[0]
-  if (!row) return { error: [404, 'not_found', 'job not found'] }
-  const x = row.extras && typeof row.extras === 'object' ? row.extras : {}
   const light = all.find(j => j.id === id)
+  if (!row || !light) return err(404, 'not_found', 'job not found')
+  const x = row.extras && typeof row.extras === 'object' ? row.extras : {}
   return {
     body: {
       ...listItem(light, all, now),
@@ -131,6 +207,136 @@ async function profile(u) {
   return { body: { profile: p, salaryExpectation: p.salaryExpectation ?? null, cvs: cvs.map(({ id, name, content_raw }) => ({ id, name, content_raw })) } }
 }
 
+async function claim(u, b, now) {
+  if (!UUID_RE.test(b.jobId || '')) return err(400, 'bad_request', 'jobId must be a uuid')
+  if (!str(b.idempotencyKey, 200)) return err(400, 'bad_request', 'idempotencyKey is required')
+  const [row, all] = await Promise.all([fetchRow(u, b.jobId), allJobs(u)])
+  const job = all.find(j => j.id === b.jobId)
+  if (!row || !job) return err(404, 'not_found', 'job not found')
+  const cur = row.extras?.autoApply
+  // Replay of this very claim: same answer, no new write.
+  if (cur?.status === 'running' && cur.idempotencyKey === b.idempotencyKey) return jobDetail(u, b.jobId, now)
+
+  const e = agentEligibility(job, all, now)
+  if (e.reason === 'claimed') return err(409, 'conflict', 'job already claimed', { claim: cur })
+  if (e.reason === 'company_cooldown') {
+    // Same marker as the app's alreadyAppliedPatches: shows in the app, no status/history change.
+    await writeJob(u, row, now, { extras: { autoApply: { status: 'blocked', reason: 'already_applied', finishedAt: now.toISOString() } } })
+  }
+  if (!e.ok) return err(422, 'ineligible', `job is not eligible: ${e.reason}`, { ineligibleReason: e.reason })
+
+  const ok = await writeJob(u, row, now, {
+    extras: { autoApply: { status: 'running', deviceId: DEVICE, agent: DEVICE, startedAt: now.toISOString(), idempotencyKey: b.idempotencyKey } },
+  })
+  return ok ? jobDetail(u, b.jobId, now) : CONCURRENT
+}
+
+async function result(u, b, now) {
+  if (!UUID_RE.test(b.jobId || '')) return err(400, 'bad_request', 'jobId must be a uuid')
+  if (!str(b.idempotencyKey, 200)) return err(400, 'bad_request', 'idempotencyKey is required')
+  if (!RESULT_STATUSES.includes(b.status)) return err(400, 'bad_request', `status must be one of ${RESULT_STATUSES.join(', ')}`)
+  if (b.reason != null && !RESULT_REASONS.includes(b.reason)) return err(400, 'bad_request', 'unknown reason')
+  if (b.afterSubmit != null && typeof b.afterSubmit !== 'boolean') return err(400, 'bad_request', 'afterSubmit must be a boolean')
+  if (b.note != null && !(typeof b.note === 'string' && b.note.length <= 500)) return err(400, 'bad_request', 'note: string of at most 500 chars')
+
+  const row = await fetchRow(u, b.jobId)
+  if (!row) return err(404, 'not_found', 'job not found')
+  const cur = row.extras?.autoApply
+  // Replay: this result is already recorded → same answer, no double effect.
+  if (cur?.idempotencyKey === b.idempotencyKey && cur.status !== 'running') {
+    return { body: { jobId: row.id, status: row.status, autoApply: cur } }
+  }
+
+  const went = b.status === 'submitted' || b.afterSubmit === true
+  const running = cur?.status === 'running'
+  const stale = running && now - new Date(cur.startedAt) > STALE_MS
+  // Our own claim, a claim nobody refreshed in 30 min, or (as in the app) a late send
+  // over a claim already failed as stale.
+  const accepts = (running && (cur.deviceId === DEVICE || stale)) ||
+    (went && cur?.status === 'failed' && cur.reason === 'stale')
+  if (!accepts) return err(409, 'conflict', 'no active claim by ama on this job', { claim: cur ?? null })
+
+  const date = parisDay(now)
+  const note = (b.note || '').trim()
+  const autoApply = {
+    ...cur,
+    status: b.status,
+    reason: b.reason ?? undefined,
+    afterSubmit: b.afterSubmit === true,
+    note: note || undefined,
+    idempotencyKey: b.idempotencyKey,
+    finishedAt: now.toISOString(),
+  }
+  // History first: it is an idempotent upsert, so a retry after a failed job write is safe.
+  if (went) {
+    const text = `Candidature envoyée par Ama${b.afterSubmit ? ' (non confirmée)' : ''}${note ? ` — ${note}` : ''}`
+    await writeHistory(u, row.id, { date, status: 'sent', note: text })
+    const ok = await writeJob(u, row, now, { columns: { status: 'sent' }, extras: { autoApply, sentAt: date } })
+    return ok ? { body: { jobId: row.id, status: 'sent', autoApply } } : CONCURRENT
+  }
+  if (note) await writeHistory(u, row.id, { date, status: row.status, note: `Ama (${b.status}${b.reason ? ` : ${b.reason}` : ''}) — ${note}` })
+  const ok = await writeJob(u, row, now, { extras: { autoApply } })
+  return ok ? { body: { jobId: row.id, status: row.status, autoApply } } : CONCURRENT
+}
+
+async function addJob(u, b, now) {
+  if (!str(b.company, 255) || !str(b.position, 255)) return err(400, 'bad_request', 'company and position are required (max 255 chars)')
+  const key = typeof b.url === 'string' && /^https?:\/\//i.test(b.url) ? normalizeJobUrl(b.url) : null
+  if (!key) return err(400, 'bad_request', 'url must be an http(s) URL')
+  if (b.location != null && !str(b.location, 255)) return err(400, 'bad_request', 'location: max 255 chars')
+  if (b.jobDescription != null && !(typeof b.jobDescription === 'string' && b.jobDescription.length <= 100_000)) {
+    return err(400, 'bad_request', 'jobDescription: string of at most 100000 chars')
+  }
+  if (b.source != null && b.source !== 'ama') return err(400, 'bad_request', 'source must be "ama"')
+
+  const existing = (await u.select('jobs', 'select=id,url&url=not.is.null')).find(j => normalizeJobUrl(j.url) === key)
+  if (existing) return err(409, 'conflict', 'a job with this URL already exists', { jobId: existing.id })
+
+  const id = crypto.randomUUID()
+  const nowZ = now.toISOString()
+  const date = parisDay(now)
+  await u.insert('jobs', {
+    id,
+    company: b.company.trim(),
+    position: b.position.trim(),
+    url: b.url,
+    status: 'todo',
+    date,
+    job_description: b.jobDescription ?? null,
+    extras: { addedVia: DEVICE, createdAt: nowZ, ...(b.location ? { location: b.location.trim() } : {}) },
+    version: 1,
+    device_id: DEVICE,
+    last_modified_at: nowZ,
+    updated_at: nowZ,
+  })
+  // Same first entry as the app's addJob for a todo with a link.
+  await writeHistory(u, id, { date, status: 'todo', note: 'Offre trouvée — prête à postuler', offerUrl: b.url, showCVButton: true })
+  return { body: { id, status: 'todo', date } }
+}
+
+async function requestApply(u, b, now) {
+  if (!UUID_RE.test(b.jobId || '')) return err(400, 'bad_request', 'jobId must be a uuid')
+  const row = await fetchRow(u, b.jobId)
+  if (!row) return err(404, 'not_found', 'job not found')
+  const cur = row.extras?.autoApply
+  const reason = !row.url ? 'no_url'
+    : row.status !== 'todo' ? 'not_todo'
+      : wentOut(cur) ? 'already_applied'
+        : cur?.status === 'running' && now - new Date(cur.startedAt) <= STALE_MS ? 'claimed'
+          : null
+  if (reason) return err(422, 'ineligible', `cannot request apply: ${reason}`, { ineligibleReason: reason })
+  const at = now.toISOString()
+  // autoApply: null, not {}: the app reads any truthy autoApply as "already tried".
+  // The poll takes the newer row's keys as-is, so null clears it on every device.
+  const ok = await writeJob(u, row, now, { extras: { autoApplyRequestedAt: at, autoApply: null } })
+  return ok ? { body: { jobId: row.id, autoApplyRequestedAt: at } } : CONCURRENT
+}
+
+function parseBody(req) {
+  if (req.body && typeof req.body === 'object') return req.body
+  try { return JSON.parse(req.body || '{}') } catch { return null }
+}
+
 export default async function handler(req, res) {
   const cfg = config()
   if (!cfg) return fail(res, 500, 'server_error', 'Supabase not configured')
@@ -148,6 +354,8 @@ export default async function handler(req, res) {
       return fail(res, 429, 'rate_limited', 'more than 60 requests per minute')
     }
     if (!isRead && key.scope !== 'apply') return fail(res, 403, 'forbidden_scope', `${action} needs an apply key`)
+    const body = isRead ? {} : parseBody(req)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return fail(res, 400, 'bad_request', 'body must be a JSON object')
 
     // Best effort; awaited with the work so the platform doesn't drop it after the response.
     const touch = rest(cfg, `agent_api_keys?id=eq.${key.id}`, {
@@ -161,7 +369,7 @@ export default async function handler(req, res) {
       out = {
         body: {
           name: 'SmartJobTracker', apiVersion: '1.0', scope: key.scope,
-          features: READ_ACTIONS.slice(1),
+          features: key.scope === 'apply' ? [...READ_ACTIONS.slice(1), ...APPLY_ACTIONS] : READ_ACTIONS.slice(1),
           limits: { dailyApplyCap: DAILY_APPLY_CAP, companyCooldownDays: COMPANY_COOLDOWN_DAYS },
           timezone: TIMEZONE,
         },
@@ -169,13 +377,16 @@ export default async function handler(req, res) {
     } else if (action === 'jobs') out = await listJobs(u, req.query, now)
     else if (action === 'job') out = await jobDetail(u, req.query.id, now)
     else if (action === 'profile') out = await profile(u)
-    else out = { error: [501, 'not_implemented', `${action} is not available yet`] }
+    else if (action === 'claim') out = await claim(u, body, now)
+    else if (action === 'result') out = await result(u, body, now)
+    else if (action === 'add-job') out = await addJob(u, body, now)
+    else out = await requestApply(u, body, now)
     await touch
 
     if (out.error) return fail(res, ...out.error)
     return res.status(200).json(out.body)
-  } catch (err) {
-    console.error('agent api error:', err?.message)
+  } catch (e) {
+    console.error('agent api error:', e?.message)
     return fail(res, 500, 'server_error', 'internal error')
   }
 }
