@@ -270,8 +270,10 @@ not `{}` (the app reads any truthy `autoApply` as tried). `result` replays are i
 `extras.cvGeneration` (`running` → `ready` | `failed` + `no_jd`/`no_cv`/`ai_error`/`invalid_format`; `cvGenerationStatus`
 on `jobs`); a saved CV must pass `cvFormatIssues`. AI: the agent's own `apiKey` in the body, else the
 project key ONLY for user ids in `AGENT_SHARED_AI_USERS` (agent keys are self-serve). Synchronous: a
-function killed mid-run leaves `running`, retakeable after 10 min. Client CV settings (base CV choice,
-ATS level, rules) are still localStorage-only — the server uses defaults (newest CV, `max`). Call it on
+function killed mid-run leaves `running`, retakeable after 10 min. It applies the app's CV generation settings
+(`cvSettingsFrom`): base CV choice, ATS level, rules checklist, custom rules and enabled `cv` learned rules,
+read from `cv_profile_json.__aux` (`cvPrefs` / `learnedRules`, pushed by `profileSync.js` on every
+Settings change) — defaults when absent (newest CV, `max`, all rules on). Call it on
 `https://www.smartjobtracker.com`: the apex 308-redirects and clients drop `Authorization` across hosts.
 
 ### AI cost gate

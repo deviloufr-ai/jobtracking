@@ -356,6 +356,26 @@ function agentAiCredentials(userId, b) {
   return allowed && cred.apiKey ? { ...cred, usesSharedKey: false } : null
 }
 
+const parseJson = (v, fallback) => { try { return typeof v === 'string' ? JSON.parse(v) : fallback } catch { return fallback } }
+
+// The app's CV generation settings (Settings → Mon CV), synced by profileSync.js into
+// cv_profile_json.__aux as raw localStorage strings. Same reading as cvGeneration.js
+// loadAtsLevel / loadRules / loadCustomRules / loadBaseCvId / enabledLearnedRulesText('cv').
+export function cvSettingsFrom(aux) {
+  const prefs = aux?.cvPrefs || {}
+  const learned = parseJson(aux?.learnedRules, [])
+  return {
+    baseCvId: prefs.jobtrackr_cv_base_id || '',
+    atsLevel: ['light', 'balanced', 'max'].includes(prefs.jobtrackr_cv_ats_level) ? prefs.jobtrackr_cv_ats_level : 'max',
+    rules: parseJson(prefs.jobtrackr_cv_rules, null) || {},
+    customRules: (prefs.jobtrackr_cv_custom_rules || '').trim(),
+    learnedRules: (Array.isArray(learned) ? learned : [])
+      .filter(r => r?.enabled && r.area === 'cv' && String(r.text || '').trim())
+      .map(r => `- ${String(r.text).trim()}`)
+      .join('\n'),
+  }
+}
+
 // CAS write against a freshly read row: the app may have written while the AI ran.
 async function writeFresh(u, jobId, now, patch) {
   for (let i = 0; i < 3; i++) {
@@ -415,9 +435,11 @@ async function generateCv(u, userId, b, now) {
       u.select('user_metadata', 'select=cv_profile_json'),
       u.select('cvs', 'select=id,content_raw&order=updated_at.desc'),
     ])
-    const cvText = (cvs[0]?.content_raw || '').trim()
-    if (!cvText) return failWith('no_cv')
     const p = meta[0]?.cv_profile_json || {}
+    const settings = cvSettingsFrom(p.__aux)
+    // The base CV chosen in the app, else the newest (as useAutoApply does).
+    const cvText = ((cvs.find(c => c.id === settings.baseCvId) || cvs[0])?.content_raw || '').trim()
+    if (!cvText) return failWith('no_cv')
     // Same authoritative contact as the app's loadProfileContact.
     const contact = { name: p.name || '', email: p.email || '', phone: p.phone || '', linkedin: p.linkedin || '', website: p.website || p.portfolio || '' }
 
@@ -425,6 +447,7 @@ async function generateCv(u, userId, b, now) {
       cvText, jobDescription: jd, company: row.company, position: row.position, language: 'auto',
       contact: contact.email || contact.phone || contact.linkedin || contact.website ? contact : null,
       tools: Array.isArray(p.tools) ? p.tools : [],
+      atsLevel: settings.atsLevel, rules: settings.rules, customRules: settings.customRules, learnedRules: settings.learnedRules,
     })
     if (out.status !== 200 || !out.body.cv?.trim()) return failWith('ai_error', out.body?.error || `AI ${out.status}`)
     const md = out.body.cv

@@ -349,6 +349,31 @@ describe('generate-cv', () => {
     expect(aiCalls).toBeGreaterThan(used)
   })
 
+  it('uses the app\'s CV generation settings: base CV, rules, ATS level, learned rules', async () => {
+    store.cvs.push({ id: 'cv0', user_id: USER_A, content_raw: 'CHOSEN BASE CV', updated_at: '2025-01-01T00:00:00' })
+    store.user_metadata[0].cv_profile_json.__aux = {
+      cvPrefs: {
+        jobtrackr_cv_base_id: 'cv0', jobtrackr_cv_ats_level: 'light',
+        jobtrackr_cv_custom_rules: 'Toujours mentionner le japonais', jobtrackr_cv_rules: '{"noFabrication":false}',
+      },
+      learnedRules: JSON.stringify([{ area: 'cv', enabled: true, text: 'Chiffrer chaque bullet' }, { area: 'cv', enabled: false, text: 'OFF RULE' }]),
+    }
+    const prompts = []
+    const ai = globalThis.fetch
+    globalThis.fetch = vi.fn(async (url, init) => {
+      if (String(url).includes('anthropic.com')) prompts.push(JSON.parse(init.body).messages[0].content)
+      return ai(url, init)
+    })
+    expect((await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })).statusCode).toBe(200)
+    const gen = prompts[0]
+    expect(gen).toContain('CHOSEN BASE CV')
+    expect(gen).toContain('Toujours mentionner le japonais')
+    expect(gen).toContain('Chiffrer chaque bullet')
+    expect(gen).not.toContain('OFF RULE')
+    expect(gen).toContain('ATS OPTIMIZATION LEVEL — LIGHT')
+    expect(gen).not.toContain('Never invent experience, skills, employers, dates or metrics')
+  })
+
   it('no JD → 422 no_job_description, failed state visible, no cvSaved', async () => {
     Object.assign(a2(), { job_description: null, url: null })
     const r = await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })
