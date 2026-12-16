@@ -156,6 +156,85 @@ function linkedInResponse(meta, url) {
   }
 }
 
+// ATS / JSON-LD payloads carry HTML that is itself entity-escaped (Greenhouse `content`):
+// the first pass decodes it into tags, the second strips them. Harmless on plain HTML.
+const htmlToText = h => cleanText(cleanText(h))
+
+// ── Public ATS posting APIs ─────────────────────────────────────────────────
+// Ashby / Greenhouse / Lever / Workable pages are JS shells, but each exposes the
+// posting as public JSON. Map the job URL to that API and its description fields.
+function atsSource(rawUrl) {
+  let u
+  try { u = new URL(rawUrl) } catch { return null }
+  const host = u.hostname.toLowerCase()
+  const p = u.pathname.split('/').filter(Boolean)
+  if (host === 'jobs.ashbyhq.com' && p.length >= 2) {
+    return {
+      api: `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(p[0])}`,
+      text: d => { const j = (d.jobs || []).find(x => x.id === p[1]); return j && (j.descriptionPlain || htmlToText(j.descriptionHtml)) },
+    }
+  }
+  const gh = host.match(/^(?:job-boards|boards)(\.eu)?\.greenhouse\.io$/)
+  if (gh) {
+    const board = u.searchParams.get('for') || (p[1] === 'jobs' ? p[0] : null)
+    const id = u.searchParams.get('token') || u.searchParams.get('gh_jid') || (p[1] === 'jobs' ? p[2] : null)
+    if (board && /^\d+$/.test(id || '')) {
+      return { api: `https://boards-api${gh[1] || ''}.greenhouse.io/v1/boards/${encodeURIComponent(board)}/jobs/${id}`, text: d => htmlToText(d.content) }
+    }
+  }
+  const lever = host.match(/^jobs(\.eu)?\.lever\.co$/)
+  if (lever && p.length >= 2) {
+    return {
+      api: `https://api${lever[1] || ''}.lever.co/v0/postings/${encodeURIComponent(p[0])}/${encodeURIComponent(p[1])}`,
+      text: d => [d.descriptionPlain, ...(d.lists || []).map(l => `${l.text}\n${htmlToText(l.content)}`), d.additionalPlain].filter(Boolean).join('\n\n'),
+    }
+  }
+  if (host === 'apply.workable.com' && p[1] === 'j' && p[2]) {
+    return {
+      api: `https://apply.workable.com/api/v1/accounts/${encodeURIComponent(p[0])}/jobs/${encodeURIComponent(p[2])}`,
+      text: d => [d.description, d.requirements, d.benefits].filter(Boolean).map(htmlToText).join('\n\n'),
+    }
+  }
+  return null
+}
+
+// Never throws; null when the URL is not an ATS posting or the API gives nothing usable.
+async function fetchAtsJd(url) {
+  const src = atsSource(url)
+  if (!src) return null
+  try {
+    const res = await safeFetch(src.api, { headers: { ...BROWSER_HEADERS, Accept: 'application/json' }, signal: AbortSignal.timeout(8000) })
+    if (!res.ok) return null
+    const text = (src.text(await res.json()) || '').trim()
+    return looksUnusable(text) ? null : text.slice(0, 8000)
+  } catch {
+    return null
+  }
+}
+
+// Career pages and aggregators often embed schema.org JobPosting JSON-LD, which
+// cleanText would drop with the other <script> tags.
+export function jsonLdDescription(html) {
+  const blocks = (html || '').match(/<script[^>]+type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi) || []
+  for (const b of blocks) {
+    let data
+    try { data = JSON.parse(b.replace(/^<script[^>]*>|<\/script>$/gi, '')) } catch { continue }
+    const queue = [data]
+    while (queue.length) {
+      const n = queue.shift()
+      if (Array.isArray(n)) { queue.push(...n); continue }
+      if (!n || typeof n !== 'object') continue
+      const types = [].concat(n['@type'] || [])
+      if (types.includes('JobPosting') && typeof n.description === 'string') {
+        const text = htmlToText(n.description)
+        if (!looksUnusable(text)) return text.slice(0, 8000)
+      }
+      if (n['@graph']) queue.push(n['@graph'])
+    }
+  }
+  return ''
+}
+
 // Never throws. Returns { status, body }: 200 { text, url, meta? } | 400 bad URL |
 // 422 JD_UNREADABLE (JS shell / consent wall) | 500 fetch failure.
 export async function fetchJd(url) {
@@ -174,6 +253,9 @@ export async function fetchJd(url) {
     const meta = await fetchLinkedInJob(directId)
     if (meta && (meta.company || meta.position)) return { status: 200, body: linkedInResponse(meta, url) }
   }
+
+  const ats = await fetchAtsJd(url)
+  if (ats) return { status: 200, body: { text: ats, url } }
 
   try {
     // safeFetch re-validates every redirect hop so the guard can't be bypassed
@@ -195,6 +277,9 @@ export async function fetchJd(url) {
       const meta = (resolvedId ? await fetchLinkedInJob(resolvedId) : null) || parseLinkedInHtml(html)
       if (meta && (meta.company || meta.position)) return { status: 200, body: linkedInResponse(meta, finalUrl) }
     }
+
+    const ld = jsonLdDescription(html)
+    if (ld) return { status: 200, body: { text: ld, url: finalUrl } }
 
     // Extract text without Cheerio (pure regex - works on all job sites)
     const text = cleanText(html).slice(0, 8000) // limit tokens

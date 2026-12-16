@@ -394,6 +394,9 @@ async function generateCv(u, userId, b, now) {
   if (!UUID_RE.test(b.jobId || '')) return err(400, 'bad_request', 'jobId must be a uuid')
   if (!str(b.idempotencyKey, 200)) return err(400, 'bad_request', 'idempotencyKey is required')
   if (b.force != null && typeof b.force !== 'boolean') return err(400, 'bad_request', 'force must be a boolean')
+  if (b.jobDescription != null && !(typeof b.jobDescription === 'string' && b.jobDescription.length <= 100_000)) {
+    return err(400, 'bad_request', 'jobDescription: string of at most 100000 chars')
+  }
   const row = (await u.select('jobs', `id=eq.${b.jobId}&select=id,company,position,url,status,notes,job_description,updated_at,extras`))[0]
   if (!row) return err(404, 'not_found', 'job not found')
   const x = row.extras && typeof row.extras === 'object' && !Array.isArray(row.extras) ? row.extras : {}
@@ -422,14 +425,19 @@ async function generateCv(u, userId, b, now) {
   if (!(await writeJob(u, row, now, { extras: { cvGeneration: { ...base, status: 'running' } } }))) return CONCURRENT
 
   try {
-    let jd = (row.job_description || '').trim()
-    const fetched = !jd && row.url
-    if (fetched) {
+    // A JD sent by the agent (backfill of a job stored without one) wins over the stored one.
+    const stored = (row.job_description || '').trim()
+    const sent = (b.jobDescription || '').trim()
+    let jd = sent.length >= 120 ? sent : stored
+    let why = sent ? `sent jobDescription ${sent.length} chars < 120` : ''
+    if (jd.length < 120 && row.url) {
       const r = await fetchJd(row.url)
       jd = r.status === 200 ? (r.body.text || '').trim() : ''
+      why = r.status === 200 ? `fetched ${jd.length} chars < 120` : `fetch ${r.status} ${r.body.code || r.body.error || ''}`.trim()
     }
     // shortcut: same 120-char floor as fetchJd's JS-shell guard (LinkedIn title-only text is shorter).
-    if (jd.length < 120) return failWith('no_jd')
+    if (jd.length < 120) return failWith('no_jd', why || (row.url ? `stored ${jd.length} chars < 120` : 'no job_description and no url'))
+    const persistJd = jd !== stored
 
     const [meta, cvs] = await Promise.all([
       u.select('user_metadata', 'select=cv_profile_json'),
@@ -458,7 +466,7 @@ async function generateCv(u, userId, b, now) {
     const finishedAt = new Date().toISOString()
     const gen = { ...base, status: 'ready', finishedAt }
     const cvSaved = { markdown: md, filename: `${name} - ${row.position}`, template: 'minimal', atsScore: out.body.atsScore ?? null, impactScore: out.body.impactScore ?? null, savedAt: finishedAt }
-    const ok = await writeFresh(u, row.id, new Date(), { columns: fetched ? { job_description: jd } : {}, extras: { cvSaved, cvGeneration: gen } })
+    const ok = await writeFresh(u, row.id, new Date(), { columns: persistJd ? { job_description: jd } : {}, extras: { cvSaved, cvGeneration: gen } })
     return ok ? reply(gen, true) : CONCURRENT
   } catch (e) {
     return failWith('ai_error', e?.message)

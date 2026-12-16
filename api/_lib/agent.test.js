@@ -380,8 +380,22 @@ describe('generate-cv', () => {
     expect(r.statusCode).toBe(422)
     expect(r.body.error.code).toBe('no_job_description')
     expect(a2().extras.cvSaved).toBeUndefined()
+    expect(a2().extras.cvGeneration.detail).toBe('no job_description and no url')
+    expect(JSON.stringify(r.body)).toContain('no job_description and no url')
     expect((await call('GET', { action: 'job', id: JOB_A2 }, READ_KEY)).body.cvGeneration).toMatchObject({ status: 'failed', reason: 'no_jd' })
     expect(aiCalls).toBe(0)
+  })
+
+  it('a jobDescription in the body backfills a job stored without one, then generates', async () => {
+    Object.assign(a2(), { job_description: null, url: null })
+    const short = await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g0', jobDescription: 'too short' })
+    expect(short.statusCode).toBe(422)
+    expect(a2().extras.cvGeneration.detail).toBe('sent jobDescription 9 chars < 120')
+    const r = await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1', jobDescription: ` ${JD} ` })
+    expect(r.statusCode).toBe(200)
+    expect(a2().job_description).toBe(JD.trim())
+    expect(a2().extras.cvSaved.markdown).toBeTruthy()
+    expect(store.jobs.filter(j => j.id === JOB_A2)).toHaveLength(1)
   })
 
   it('a fresh running generation → 409; a stale one is retaken', async () => {

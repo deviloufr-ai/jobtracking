@@ -69,7 +69,9 @@ reads LinkedIn's public, auth-free guest fragment
 returns `{ text, url, meta:{ company, position, location, source:'linkedin' } }` — the new
 `meta` is additive, other callers still read `.text`. Falls back to the page's `og:title`
 ("`<Company> hiring <Position> in <Location>`") and resolves `lnkd.in` shorteners via the
-redirect. Still SSRF-guarded (`assertSafeUrl`/`safeFetch`) and IP-rate-limited.
+redirect. Before the generic scrape it reads the public posting APIs of **Ashby / Greenhouse
+(incl. embed `for`/`token`) / Lever / Workable** (`atsSource`), and the scrape takes a schema.org
+`JobPosting` JSON-LD `description` before tag-stripping. Still SSRF-guarded (`assertSafeUrl`/`safeFetch`) and IP-rate-limited.
 
 File downloads (CV / cover-letter PDF, JSON export, interview transcript) go through
 `services/fileSave.js`: a normal browser download on web, but on native a
@@ -265,7 +267,8 @@ adds a `sent` entry because status derives from the latest entry. `request-apply
 not `{}` (the app reads any truthy `autoApply` as tried). `result` replays are idempotent on
 `autoApply.idempotencyKey`. **`generate-cv`** (apply key; also run by `add-job` unless
 `generateCv:false`) tailors a CV server-side (spec `docs/ama/spec-generation-cv-auto.md`): JD from
-`job_description` or `_lib/fetchJd.js`, newest `cvs` row, contact from `cv_profile_json`, then
+the body's `jobDescription` (≥ 120 chars; backfills a job stored without one, persisted on success), else
+`job_description`, else `_lib/fetchJd.js` (a `no_jd` failure carries a `detail`: fetch status/code or length), newest `cvs` row, contact from `cv_profile_json`, then
 `_lib/generateCv.js` `runCvGeneration` — the same core `/api/generate-cv` uses. State in
 `extras.cvGeneration` (`running` → `ready` | `failed` + `no_jd`/`no_cv`/`ai_error`/`invalid_format`; `cvGenerationStatus`
 on `jobs`); a saved CV must pass `cvFormatIssues`. AI: the agent's own `apiKey` in the body, else the
