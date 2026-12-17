@@ -21,7 +21,7 @@ Exigences :
 5. Métriques fortes et prouvables à mettre en avant quand pertinentes, uniquement si elles figurent déjà au CV de base : 120K Pechat, SDK Rakuten 50M+, +25 % de vélocité SmartNews. Ne pas en inventer d'autres.
 6. Corriger l'email fautif **`deviloulr@gmail.com`** présent dans le CV français de base du tracker (fait vérifié le 17 déc.). L'email de contact du CV est `deviloufr@gmail.com` ; l'email de candidature préféré est `devilangellus@gmail.com`.
 7. Harmoniser la localisation entre versions : le CV de base dit « 60860 Beauvais », les adaptés « Région Parisienne ». Une seule formulation cohérente partout, à confirmer par Alex ; en attendant, ne pas alterner.
-8. Période après juin 2025 : le CV de base s'arrête à Datachain et les versions rendues disent « Solopreneur depuis avril 2026 », laissant ~10 mois inexpliqués. **Ne pas inventer de ligne** : laisser un emplacement explicite `TODO Alex` dans le profil pour qu'Alex fournisse la formulation datée (SmartJobTracker et autres activités réelles), puis l'utiliser telle quelle.
+8. Dates Datachain : Alex a confirmé le 2026-12-17 que la fin de Datachain est à **janvier 2026** (et non juin 2025). Mettre à jour le CV de base/profil en conséquence, ce qui réduit le trou avant « Solopreneur depuis avril 2026 » à ~3 mois.
 
 ## 2. Ciblage : signaler les matchs faibles au lieu de les pousser
 
