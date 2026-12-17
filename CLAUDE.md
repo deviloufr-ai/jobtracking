@@ -255,7 +255,12 @@ function**: `vercel.json` rewrites `/api/agent` → `/api/deduplicate?route=agen
 RPCs `agent_key_create` / `agent_key_revoke` / `agent_key_list` (Settings → API → "Accès agent"). The handler
 uses the service role, so **every user query goes through `db(userId)`**, which adds the `user_id` filter.
 Read actions (`capabilities`, `jobs`, `job`, `profile`) take any key; `claim` / `result` / `add-job` /
-`request-apply` need an `apply` key (403 otherwise). Eligibility (`applyEligible`, claim) is
+`request-apply` / `generate-cv` / `mark-status` need an `apply` key (403 otherwise). `mark-status` records an employer
+answer (`rejected`/`rejected_ats`/`cancelled` + dated history); `result` with `alreadySent:true` + `evidence` + `sentAt`
+records a send made without a claim, on its real day (outside today's cap). A job with match score < 65
+(`LOW_MATCH_SCORE`, both twins) or a `missing_requirement` warning is `low_match` (ineligible) until
+`autoApplyRequestedAt` is set. The 90-day company rule uses `sameCompany` (equal distinctive token — never substring:
+"Team.is" ≠ "Devoteam"). Contract details: `docs/ama/spec-cv-verite-ciblage-2026-12-17.md`. Eligibility (`applyEligible`, claim) is
 `api/_lib/agentEligibility.js`, a server twin of `autoApplyEligibility` (Paris day, no `addedVia`/age gate) —
 keep its cap / 90-day rule in step with `autoApply.js`. Writes follow the sync rules: `extras` merged into the
 row's blob, `updated_at` = now (the poll selects on it) and used as the compare-and-swap (moved → 409,
@@ -269,7 +274,9 @@ not `{}` (the app reads any truthy `autoApply` as tried). `result` replays are i
 `generateCv:false`) tailors a CV server-side (spec `docs/ama/spec-generation-cv-auto.md`): JD from
 the body's `jobDescription` (≥ 120 chars; backfills a job stored without one, persisted on success), else
 `job_description`, else `_lib/fetchJd.js` (a `no_jd` failure carries a `detail`: fetch status/code or length), newest `cvs` row, contact from `cv_profile_json`, then
-`_lib/generateCv.js` `runCvGeneration` — the same core `/api/generate-cv` uses. State in
+`_lib/generateCv.js` `runCvGeneration` — the same core `/api/generate-cv` uses — then `verifyCvClaims` (agent path only): a fact check
+against the base CV that removes unsupported claims and stores `cvGeneration.warnings` (`removed_claim` /
+`unsupported_claim` / `missing_requirement` / `verification_failed`), exposed as `cvGenerationWarnings`. State in
 `extras.cvGeneration` (`running` → `ready` | `failed` + `no_jd`/`no_cv`/`ai_error`/`invalid_format`; `cvGenerationStatus`
 on `jobs`); a saved CV must pass `cvFormatIssues`. AI: the agent's own `apiKey` in the body, else the
 project key ONLY for user ids in `AGENT_SHARED_AI_USERS` (agent keys are self-serve). Synchronous: a

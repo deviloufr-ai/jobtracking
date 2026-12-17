@@ -1,11 +1,12 @@
 // Pure eligibility / result rules for the auto-apply agent (no I/O).
 import { localDateISO } from '../utils/localDate'
-import { distinctiveCompanyToken, textMatchesCompany } from '../utils/companyMatch'
+import { sameCompany } from '../utils/companyMatch'
 import { compareVersions } from '../constants/extension'
 
 export const AUTO_APPLY_DAILY_CAP = 10
 export const AUTO_APPLY_STALE_MS = 30 * 60 * 1000 // > agent 12 min + user pauses 10 min + CV prep
 const ALREADY_APPLIED_DAYS = 90
+export const LOW_MATCH_SCORE = 65 // twin of api/_lib/agentEligibility.js
 
 // The application went out: confirmed, or the send button was clicked (afterSubmit).
 const wentOut = (r) => r?.status === 'submitted' || r?.afterSubmit === true
@@ -24,7 +25,7 @@ function appliedRecently(job, other, now) {
   if (other.id === job.id || !other.status || other.status === 'todo') return false
   const age = (now - new Date(other.sentAt || other.date)) / 86400000
   if (!(age <= ALREADY_APPLIED_DAYS)) return false
-  return textMatchesCompany(other.company, distinctiveCompanyToken(job.company))
+  return sameCompany(other.company, job.company)
 }
 
 export function autoApplyEligibility(job, { enabledAt, jobs, now }) {
@@ -38,6 +39,8 @@ export function autoApplyEligibility(job, { enabledAt, jobs, now }) {
   if (!job.url) return { ok: false, reason: 'no_url' }
   if (job.status !== 'todo') return { ok: false, reason: 'status' }
   if (job.autoApply) return { ok: false, reason: 'done' }
+  // Weak match: never sent on its own, only when the user picks it by hand.
+  if (!job.autoApplyRequestedAt && typeof job.score === 'number' && job.score < LOW_MATCH_SCORE) return { ok: false, reason: 'low_match' }
   if (countSubmittedToday(jobs, now) >= AUTO_APPLY_DAILY_CAP) return { ok: false, reason: 'cap' }
   if (jobs.some(o => appliedRecently(job, o, now))) return { ok: false, reason: 'already_applied' }
   return { ok: true }

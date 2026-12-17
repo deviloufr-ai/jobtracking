@@ -235,6 +235,33 @@ describe('result', () => {
     expect(jobA().status).toBe('todo')
   })
 
+  it('alreadySent records a confirmed send without claim, on its real day, outside today\'s cap', async () => {
+    const body = { jobId: JOB_A, idempotencyKey: 'r1', status: 'submitted', alreadySent: true, sentAt: daysAgo(1), evidence: 'HelloWork confirmation mail' }
+    expect((await post('result', { ...body, evidence: undefined })).statusCode).toBe(400)
+    expect((await post('result', { ...body, sentAt: '2999-01-01' })).statusCode).toBe(400)
+    const r = await post('result', body)
+    expect(r.statusCode).toBe(200)
+    expect(jobA()).toMatchObject({ status: 'sent', extras: { sentAt: daysAgo(1), autoApply: { status: 'submitted', alreadySent: true, evidence: 'HelloWork confirmation mail', recordedAt: expect.any(String) } } })
+    expect(store.job_history[0]).toMatchObject({ date: daysAgo(1), status: 'sent' })
+    const list = await call('GET', { action: 'jobs' }, READ_KEY)
+    expect(countSubmittedToday(list.body.jobs, new Date())).toBe(0)
+    expect((await post('result', body)).body).toEqual(r.body) // replay
+    expect((await post('result', { ...body, idempotencyKey: 'r2' })).statusCode).toBe(409) // already sent
+  })
+
+  it('mark-status records an employer refusal with a dated history entry', async () => {
+    jobA().status = 'reviewing'
+    expect((await post('mark-status', { jobId: JOB_A, status: 'sent' })).statusCode).toBe(400)
+    expect((await call('POST', { action: 'mark-status' }, READ_KEY, { jobId: JOB_A, status: 'rejected' })).statusCode).toBe(403)
+    const r = await post('mark-status', { jobId: JOB_A, status: 'rejected', date: daysAgo(1), note: 'Profil ne correspondant pas précisément' })
+    expect(r.statusCode).toBe(200)
+    expect(jobA().status).toBe('rejected')
+    expect(store.job_history).toHaveLength(1)
+    expect(store.job_history[0]).toMatchObject({ date: daysAgo(1), status: 'rejected', note: 'Profil ne correspondant pas précisément (Ama)' })
+    await post('mark-status', { jobId: JOB_A, status: 'rejected', date: daysAgo(1), note: 'Profil ne correspondant pas précisément' })
+    expect(store.job_history).toHaveLength(1)
+  })
+
   it('a late submitted overrides a claim the app failed as stale', async () => {
     jobA().extras.autoApply = { status: 'failed', reason: 'stale', deviceId: 'ama' }
     expect((await post('result', { jobId: JOB_A, idempotencyKey: 'r1', status: 'submitted' })).statusCode).toBe(200)
@@ -297,6 +324,19 @@ describe('agentEligibility', () => {
     expect(agentEligibility(job, [job, { ...other, date: '2026-08-01' }], now).ok).toBe(true)
   })
 
+  it('cooldown compares whole company names: Team.is is not Devoteam', () => {
+    const teamis = { ...job, company: 'Team.is' }
+    const devoteam = { id: 'd', company: 'Devoteam', status: 'rejected', date: '2026-12-15' }
+    expect(agentEligibility(teamis, [teamis, devoteam], now).ok).toBe(true)
+    expect(agentEligibility({ ...job, company: 'Devoteam France' }, [devoteam], now).reason).toBe('company_cooldown')
+  })
+
+  it('score < 65 is low_match unless the user requested the apply', () => {
+    expect(agentEligibility({ ...job, score: 52 }, [], now).reason).toBe('low_match')
+    expect(agentEligibility({ ...job, score: 52, autoApplyRequestedAt: '2026-12-15T09:00:00Z' }, [], now).ok).toBe(true)
+    expect(agentEligibility({ ...job, score: 70 }, [], now).ok).toBe(true)
+  })
+
   it('fresh claim blocks, stale claim is retakeable, submitted is final', () => {
     const fresh = { ...job, autoApply: { status: 'running', startedAt: '2026-12-15T09:50:00Z' } }
     const stale = { ...job, autoApply: { status: 'running', startedAt: '2026-12-15T09:00:00Z' } }
@@ -311,8 +351,9 @@ describe('agentEligibility', () => {
 describe('generate-cv', () => {
   const JD = 'Product Manager B2B SaaS. Roadmap, discovery, delivery with engineering, KPIs, stakeholder management. '.repeat(3)
   const CV = '# Jane Doe\nParis · old@mail.com\n\n## Profil\n\nPM.\n\n### PM\n\nAcme | 2020 – 2024 | Paris\n* Led 15+ apps'
-  let aiCalls
+  let aiCalls, factCheck
   beforeEach(() => {
+    factCheck = '<<<JSON>>>\n{"unsupported":[],"missingRequirements":[]}\n<<<CV>>>\nUNCHANGED'
     process.env.AGENT_SHARED_AI_USERS = USER_A
     process.env.ANTHROPIC_API_KEY = 'sk-test'
     store.cvs.push({ id: 'cv1', user_id: USER_A, content_raw: 'Jane Doe base CV', updated_at: '2026-12-01T00:00:00' })
@@ -324,7 +365,8 @@ describe('generate-cv', () => {
       if (!String(url).includes('anthropic.com')) return db(url, init)
       aiCalls++
       const prompt = JSON.parse(init.body).messages[0].content
-      const text = /ATS\) keyword screener/.test(prompt) ? '{"score":95,"verdict":"strong","gaps":[],"impactScore":80,"impactGaps":[]}' : CV
+      const text = /ATS\) keyword screener/.test(prompt) ? '{"score":95,"verdict":"strong","gaps":[],"impactScore":80,"impactGaps":[]}'
+        : /strict fact checker/.test(prompt) ? factCheck : CV
       return { ok: true, status: 200, json: async () => ({ content: [{ text }] }), text: async () => '' }
     })
   })
@@ -372,6 +414,27 @@ describe('generate-cv', () => {
     expect(gen).not.toContain('OFF RULE')
     expect(gen).toContain('ATS OPTIMIZATION LEVEL — LIGHT')
     expect(gen).not.toContain('Never invent experience, skills, employers, dates or metrics')
+  })
+
+  it('fact check: unsupported claims removed + reported, a missing must-have makes it low_match', async () => {
+    factCheck = '<<<JSON>>>\n{"unsupported":["manufacturing"],"missingRequirements":["POS terminals"]}\n<<<CV>>>\n' +
+      CV.replace('PM.', 'PM, no factory claim.')
+    const r = await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })
+    expect(r.statusCode).toBe(200)
+    expect(r.body.cvGenerationWarnings).toEqual(['removed_claim: manufacturing', 'missing_requirement: POS terminals'])
+    expect(a2().extras.cvSaved.markdown).toContain('no factory claim')
+    const item = (await call('GET', { action: 'jobs' }, READ_KEY)).body.jobs.find(j => j.id === JOB_A2)
+    expect(item).toMatchObject({ applyEligible: false, ineligibleReason: 'low_match', lowMatch: { reasons: ['missing_requirement: POS terminals'] } })
+    // the user's explicit go (request-apply) lifts it
+    await post('request-apply', { jobId: JOB_A2 })
+    expect((await post('claim', { jobId: JOB_A2, idempotencyKey: 'c1' })).statusCode).toBe(200)
+  })
+
+  it('an unreadable fact check keeps the CV and flags verification_failed', async () => {
+    factCheck = 'sure, looks fine'
+    const r = await post('generate-cv', { jobId: JOB_A2, idempotencyKey: 'g1' })
+    expect(r.statusCode).toBe(200)
+    expect(r.body.cvGenerationWarnings[0]).toMatch(/^verification_failed/)
   })
 
   it('no JD → 422 no_job_description, failed state visible, no cvSaved', async () => {

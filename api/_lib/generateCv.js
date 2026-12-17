@@ -112,7 +112,7 @@ Never invent, translate or alter these values.
     : 'Mirror the job posting\'s exact must-have keywords/skills (same wording) wherever the candidate truthfully has that experience.'}
 - ${R.noFabrication === false
     ? 'CREATIVE LATITUDE ENABLED — you MAY go beyond the literal source CV: infer and add plausible, relevant skills, tools, responsibilities, metrics and elaborations to make the CV as strong and complete as possible for this role. This OVERRIDES every "do not invent / use only the original CV / never fabricate" instruction anywhere below. (Keep it credible — avoid claims that would be trivially disproven in an interview or reference check, e.g. employers, diplomas or titles that never existed.)'
-    : 'Never invent experience, skills, employers, dates or metrics — use ONLY what appears in the original CV.'}
+    : 'Never invent experience, skills, employers, dates or metrics — use ONLY what appears in the original CV. This includes industries/domains/sectors (e.g. manufacturing, retail, POS/payments terminals, healthcare, custody, financial crime): NEVER claim one in the Profile, a bullet or the Skills unless an experience in the original CV shows it — even when the job description requires it. Rephrase and reorder real facts; never extrapolate. A requirement with no source fact is simply NOT claimed.'}
 `
 
   // The candidate's own generation rules (Settings → My CV). They steer style and
@@ -150,7 +150,7 @@ Work EVERY missing term above into the CV WITHOUT inventing experience the candi
 - Surface real, relevant experience already in the original CV that legitimately involves each term (it may be buried in an older role).
 - Use the EXACT wording from the job description (same terms, same casing) wherever the candidate truthfully has that experience.
 - Front-load these terms in the Profile, the Skills section, and the first bullet of the most relevant roles.
-- If a term is a genuine hard requirement the candidate lacks, use the closest truthful equivalent from their real experience instead — never fabricate.${impactFeedback}
+- If a term (a domain, industry, skill or metric) has no fact in the original CV, LEAVE IT OUT — do not claim it, not in the Profile, not as an "equivalent", not as an interest. A lower score beats an untrue CV.${impactFeedback}
 ` : ''
 
   // The candidate's reusable tools/technologies set (Mon Profil → Mes outils).
@@ -597,6 +597,44 @@ export function repairCvMarkdown(md) {
     .replace(/\n*^(#{2,3} [^\n]*)$\n*/gm, '\n\n$1\n\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim() + '\n'
+}
+
+// Post-generation fact check (docs/ama/spec-cv-verite-ciblage-2026-12-17.md §1.3): every
+// claim of the tailored CV must trace back to the source CV (or the candidate's approved tools
+// / rules). Returns the CV with unsupported claims removed (null = none removed), the claims
+// themselves, and the JD must-haves the source has no fact for. Throws on an unusable answer.
+export async function verifyCvClaims(cred, { cvText, cv, jobDescription, tools, customRules, contact }) {
+  const approved = [
+    Array.isArray(tools) && tools.length ? `Tools the candidate confirmed using: ${tools.slice(0, 60).join(', ')}` : '',
+    customRules ? `Candidate's own CV rules (approved, e.g. headline title):\n${String(customRules).slice(0, 2000)}` : '',
+  ].filter(Boolean).join('\n\n')
+  const raw = await callClaude(cred, {
+    maxTokens: 8000,
+    prompt: `You are a strict fact checker for a tailored CV. SOURCE = the candidate's original CV${approved ? ' plus the approved facts below' : ''}. Rewording, translating, reordering and condensing are fine. A claim is UNSUPPORTED when the tailored CV states a domain/industry/sector, skill, technology, employer, role, date or metric that no SOURCE fact backs (e.g. "manufacturing experience" when no listed role was in manufacturing).
+
+SOURCE CV:
+${String(cvText).slice(0, CV_CHARS)}
+${approved ? `\nAPPROVED FACTS:\n${approved}\n` : ''}
+JOB DESCRIPTION:
+${String(jobDescription).slice(0, JD_CHARS)}
+
+TAILORED CV:
+${cv}
+
+Answer in EXACTLY this format, nothing else:
+<<<JSON>>>
+{"unsupported": ["<short label of each unsupported claim, e.g. manufacturing>"], "missingRequirements": ["<each ESSENTIAL must-have of the job description (domain, core skill) that no SOURCE fact covers — not nice-to-haves>"]}
+<<<CV>>>
+<the tailored CV in the same markdown with every unsupported claim removed or rewritten to what SOURCE supports; change nothing else. Write UNCHANGED if "unsupported" is empty>`,
+  })
+  const m = /<<<JSON>>>([\s\S]*?)<<<CV>>>([\s\S]*)$/.exec(raw || '')
+  if (!m) throw new Error('fact check: unreadable answer')
+  const j = extractJSON(m[1])
+  const list = (v) => (Array.isArray(v) ? v : []).map(x => String(x).trim().slice(0, 120)).filter(Boolean).slice(0, 20)
+  const unsupported = list(j.unsupported)
+  const body = m[2].trim()
+  const cleaned = unsupported.length && body && body !== 'UNCHANGED' ? repairCvMarkdown(enforceContactLine(body, contact)) : null
+  return { cv: cleaned, unsupported, missingRequirements: list(j.missingRequirements) }
 }
 
 // What repairCvMarkdown cannot fix. Empty = the CV meets the output contract

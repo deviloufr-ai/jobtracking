@@ -63,3 +63,10 @@ export function textMatchesCompany(text = '', company = '') {
   const textWords = new Set(nt.split(' ').filter(Boolean))
   return companyTokens(company).some(tok => textWords.has(tok))
 }
+
+// Same employer, for the 90-day "already applied" rule: equal distinctive tokens, never
+// substring containment ("Team.is" → "team" must not match "Devoteam").
+export function sameCompany(a = '', b = '') {
+  const ta = distinctiveCompanyToken(a)
+  return !!ta && ta === distinctiveCompanyToken(b)
+}

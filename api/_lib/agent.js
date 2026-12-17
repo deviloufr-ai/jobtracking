@@ -15,13 +15,16 @@
 import crypto from 'node:crypto'
 import { rateLimit } from './http.js'
 import { resolveAiCredentials } from './aiProvider.js'
-import { runCvGeneration, cvFormatIssues, GEN_MODEL } from './generateCv.js'
+import { runCvGeneration, cvFormatIssues, verifyCvClaims, GEN_MODEL } from './generateCv.js'
 import { fetchJd } from './fetchJd.js'
-import { agentEligibility, parisDay, STALE_MS, DAILY_APPLY_CAP, COMPANY_COOLDOWN_DAYS, TIMEZONE } from './agentEligibility.js'
+import { agentEligibility, lowMatchReasons, parisDay, STALE_MS, DAILY_APPLY_CAP, COMPANY_COOLDOWN_DAYS, TIMEZONE } from './agentEligibility.js'
 
 const STATUSES = ['todo', 'sent', 'reviewing', 'interview', 'done', 'waiting', 'offer', 'rejected', 'rejected_ats', 'cancelled', 'archived']
 const READ_ACTIONS = ['capabilities', 'jobs', 'job', 'profile']
-const APPLY_ACTIONS = ['claim', 'result', 'add-job', 'request-apply', 'generate-cv']
+const APPLY_ACTIONS = ['claim', 'result', 'add-job', 'request-apply', 'generate-cv', 'mark-status']
+// mark-status: an employer's answer received after the send (no claim involved).
+const MARK_STATUSES = ['rejected', 'rejected_ats', 'cancelled']
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 const CV_RUNNING_MS = 10 * 60_000
 const RESULT_STATUSES = ['submitted', 'blocked', 'failed']
 const RESULT_REASONS = ['closed', 'no_jd', 'missing_info', 'captcha', 'login_required', 'already_applied', 'timeout', 'other']
@@ -110,7 +113,7 @@ const LIGHT = [
   'score:extras->score', 'addedVia:extras->addedVia', 'createdAt:extras->createdAt',
   'autoApply:extras->autoApply', 'autoApplyRequestedAt:extras->autoApplyRequestedAt', 'sentAt:extras->sentAt',
   // savedAt is set on every cvSaved / letterSaved write: presence without the blob.
-  'cvSavedAt:extras->cvSaved->>savedAt', 'cvGeneration:extras->cvGeneration', 'letterSavedAt:extras->letterSaved->>savedAt',
+  'cvSavedAt:extras->cvSaved->>savedAt', 'cvAtsScore:extras->cvSaved->atsScore', 'cvGeneration:extras->cvGeneration', 'letterSavedAt:extras->letterSaved->>savedAt',
 ].join(',')
 
 const allJobs = (u) => u.select('jobs', `select=${LIGHT}&order=date.desc,created_at.desc`)
@@ -125,7 +128,10 @@ function listItem(j, all, now) {
     id: j.id, company: j.company, position: j.position, url: j.url || null,
     status: j.status, date: j.date, location: j.location ?? null,
     salaryMin: j.salaryMin ?? null, salaryMax: j.salaryMax ?? null,
+    // Match first: the tailored CV's ATS score never stands in for the CV↔job fit.
     score: j.score ?? null, scoreVerdict: verdictOf(j.score),
+    lowMatch: lowMatchReasons(j).length ? { reasons: lowMatchReasons(j) } : null,
+    cvAtsScore: j.cvAtsScore ?? null, cvGenerationWarnings: j.cvGeneration?.warnings ?? [],
     hasTailoredCv: !!j.cvSavedAt, cvGenerationStatus: cvStatus(j.cvGeneration, j.cvSavedAt), hasLetter: !!j.letterSavedAt,
     addedVia: j.addedVia ?? null, createdAt: j.createdAt || isoZ(j.created_at),
     autoApply: j.autoApply ?? null, autoApplyRequestedAt: j.autoApplyRequestedAt ?? null,
@@ -244,6 +250,8 @@ async function result(u, b, now) {
   if (b.reason != null && !RESULT_REASONS.includes(b.reason)) return err(400, 'bad_request', 'unknown reason')
   if (b.afterSubmit != null && typeof b.afterSubmit !== 'boolean') return err(400, 'bad_request', 'afterSubmit must be a boolean')
   if (b.note != null && !(typeof b.note === 'string' && b.note.length <= 500)) return err(400, 'bad_request', 'note: string of at most 500 chars')
+  if (b.alreadySent != null && typeof b.alreadySent !== 'boolean') return err(400, 'bad_request', 'alreadySent must be a boolean')
+  if (b.alreadySent && b.status !== 'submitted') return err(400, 'bad_request', 'alreadySent needs status "submitted"')
 
   const row = await fetchRow(u, b.jobId)
   if (!row) return err(404, 'not_found', 'job not found')
@@ -252,6 +260,7 @@ async function result(u, b, now) {
   if (cur?.idempotencyKey === b.idempotencyKey && cur.status !== 'running') {
     return { body: { jobId: row.id, status: row.status, autoApply: cur } }
   }
+  if (b.alreadySent) return recordAlreadySent(u, row, b, now)
 
   const went = b.status === 'submitted' || b.afterSubmit === true
   const running = cur?.status === 'running'
@@ -283,6 +292,49 @@ async function result(u, b, now) {
   if (note) await writeHistory(u, row.id, { date, status: row.status, note: `Ama (${b.status}${b.reason ? ` : ${b.reason}` : ''}) — ${note}` })
   const ok = await writeJob(u, row, now, { extras: { autoApply } })
   return ok ? { body: { jobId: row.id, status: row.status, autoApply } } : CONCURRENT
+}
+
+// An application that went out without a claim (cap or cooldown refused it, the user sent it
+// by hand): recorded on its real send day, so it never counts against today's cap, with an
+// audit trail. No eligibility check — the point is that nobody re-sends it to fix the status.
+async function recordAlreadySent(u, row, b, now) {
+  if (!str(b.evidence, 500)) return err(400, 'bad_request', 'alreadySent needs evidence (confirmation, max 500 chars)')
+  const day = b.sentAt ?? parisDay(now)
+  if (!DAY_RE.test(day) || isNaN(Date.parse(day)) || day > parisDay(now)) return err(400, 'bad_request', 'sentAt: YYYY-MM-DD, not in the future')
+  const cur = row.extras?.autoApply
+  if (wentOut(cur)) return err(409, 'conflict', 'this job is already recorded as sent', { claim: cur })
+  if (cur?.status === 'running' && cur.deviceId !== DEVICE && now - new Date(cur.startedAt) <= STALE_MS) {
+    return err(409, 'conflict', 'another device is applying to this job right now', { claim: cur })
+  }
+  const note = (b.note || '').trim()
+  const autoApply = {
+    status: 'submitted', agent: DEVICE, deviceId: DEVICE, alreadySent: true,
+    evidence: b.evidence.trim(), recordedAt: now.toISOString(), note: note || undefined,
+    idempotencyKey: b.idempotencyKey,
+    // Midday Paris on the send day: countSubmittedToday reads finishedAt's Paris day.
+    finishedAt: new Date(`${day}T10:00:00Z`).toISOString(),
+  }
+  await writeHistory(u, row.id, { date: day, status: 'sent', note: `Candidature envoyée (enregistrée par Ama)${note ? ` — ${note}` : ''}` })
+  // Never regress a job the employer already answered (reviewing, interview…).
+  const status = row.status === 'todo' ? 'sent' : row.status
+  const ok = await writeJob(u, row, now, { columns: { status }, extras: { autoApply, sentAt: day } })
+  return ok ? { body: { jobId: row.id, status, autoApply } } : CONCURRENT
+}
+
+// Employer's answer after the send (refusal, withdrawn posting): status + dated history entry.
+// The history upsert and the status write are both idempotent, so a replay is harmless.
+async function markStatus(u, b, now) {
+  if (!UUID_RE.test(b.jobId || '')) return err(400, 'bad_request', 'jobId must be a uuid')
+  if (!MARK_STATUSES.includes(b.status)) return err(400, 'bad_request', `status must be one of ${MARK_STATUSES.join(', ')}`)
+  if (b.note != null && !(typeof b.note === 'string' && b.note.length <= 500)) return err(400, 'bad_request', 'note: string of at most 500 chars')
+  const day = b.date ?? parisDay(now)
+  if (!DAY_RE.test(day) || isNaN(Date.parse(day)) || day > parisDay(now)) return err(400, 'bad_request', 'date: YYYY-MM-DD, not in the future')
+  const row = await fetchRow(u, b.jobId)
+  if (!row) return err(404, 'not_found', 'job not found')
+  const note = (b.note || '').trim() || (b.status === 'cancelled' ? 'Offre fermée' : 'Réponse négative')
+  await writeHistory(u, row.id, { date: day, status: b.status, note: `${note} (Ama)` })
+  const ok = await writeJob(u, row, now, { columns: { status: b.status } })
+  return ok ? { body: { jobId: row.id, status: b.status, date: day } } : CONCURRENT
 }
 
 async function addJob(u, userId, b, now) {
@@ -401,7 +453,7 @@ async function generateCv(u, userId, b, now) {
   if (!row) return err(404, 'not_found', 'job not found')
   const x = row.extras && typeof row.extras === 'object' && !Array.isArray(row.extras) ? row.extras : {}
   const cur = x.cvGeneration
-  const reply = (gen, hasCv) => ({ body: { jobId: row.id, cvGeneration: gen, hasTailoredCv: hasCv } })
+  const reply = (gen, hasCv) => ({ body: { jobId: row.id, cvGeneration: gen, cvGenerationWarnings: gen?.warnings ?? [], hasTailoredCv: hasCv } })
 
   // Replay of this very request: same answer, no AI call.
   if (cur?.idempotencyKey === b.idempotencyKey) {
@@ -458,13 +510,27 @@ async function generateCv(u, userId, b, now) {
       atsLevel: settings.atsLevel, rules: settings.rules, customRules: settings.customRules, learnedRules: settings.learnedRules,
     })
     if (out.status !== 200 || !out.body.cv?.trim()) return failWith('ai_error', out.body?.error || `AI ${out.status}`)
-    const md = out.body.cv
+    let md = out.body.cv
     const issues = cvFormatIssues(md, now)
     if (issues.length) return failWith('invalid_format', issues.join(','))
+    // Fact check against the base CV: unsupported claims are removed (or flagged when the
+    // cleaned CV is unusable) so Ama can refuse to send — spec-cv-verite-ciblage §1.3.
+    let warnings = []
+    try {
+      const v = await verifyCvClaims(cred, { cvText, cv: md, jobDescription: jd, tools: p.tools, customRules: settings.customRules, contact })
+      const cleanOk = v.cv && !cvFormatIssues(v.cv, now).length
+      if (cleanOk) md = v.cv
+      warnings = [
+        ...v.unsupported.map(c => `${cleanOk ? 'removed_claim' : 'unsupported_claim'}: ${c}`),
+        ...v.missingRequirements.map(c => `missing_requirement: ${c}`),
+      ]
+    } catch (e) {
+      warnings = [`verification_failed: ${String(e?.message || e).slice(0, 120)}`]
+    }
 
     const name = (md.match(/^#\s+(.+)$/m)?.[1] || contact.name || 'CV').trim()
     const finishedAt = new Date().toISOString()
-    const gen = { ...base, status: 'ready', finishedAt }
+    const gen = { ...base, status: 'ready', finishedAt, warnings }
     const cvSaved = { markdown: md, filename: `${name} - ${row.position}`, template: 'minimal', atsScore: out.body.atsScore ?? null, impactScore: out.body.impactScore ?? null, savedAt: finishedAt }
     const ok = await writeFresh(u, row.id, new Date(), { columns: persistJd ? { job_description: jd } : {}, extras: { cvSaved, cvGeneration: gen } })
     return ok ? reply(gen, true) : CONCURRENT
@@ -522,6 +588,7 @@ export default async function handler(req, res) {
     else if (action === 'result') out = await result(u, body, now)
     else if (action === 'add-job') out = await addJob(u, key.user_id, body, now)
     else if (action === 'generate-cv') out = await generateCv(u, key.user_id, body, now)
+    else if (action === 'mark-status') out = await markStatus(u, body, now)
     else out = await requestApply(u, body, now)
     await touch
 

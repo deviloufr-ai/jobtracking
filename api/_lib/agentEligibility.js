@@ -3,12 +3,21 @@
 // no addedVia / createdAt gate (each Ama send is approved by the user first), the "day"
 // is Europe/Paris (the server runs in UTC), and a fresh claim by anyone → `claimed`.
 // Keep the daily cap / 90-day company rule in step with autoApply.js.
-import { distinctiveCompanyToken, textMatchesCompany } from '../../src/utils/companyMatch.js'
+import { sameCompany } from '../../src/utils/companyMatch.js'
 
 export const DAILY_APPLY_CAP = 10 // AUTO_APPLY_DAILY_CAP
 export const COMPANY_COOLDOWN_DAYS = 90
 export const STALE_MS = 30 * 60 * 1000 // AUTO_APPLY_STALE_MS
 export const TIMEZONE = 'Europe/Paris'
+export const LOW_MATCH_SCORE = 65 // LOW_MATCH_SCORE in autoApply.js
+
+// Why a job is a weak match (spec-cv-verite-ciblage §2): a low CV↔job score, or a JD
+// must-have the CV generator's fact check found no source fact for. [] = not low.
+export function lowMatchReasons(job) {
+  const reasons = typeof job.score === 'number' && job.score < LOW_MATCH_SCORE ? [`score: ${job.score}`] : []
+  const warnings = Array.isArray(job.cvGeneration?.warnings) ? job.cvGeneration.warnings : []
+  return reasons.concat(warnings.filter(w => String(w).startsWith('missing_requirement:')))
+}
 
 export const parisDay = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: TIMEZONE })
 
@@ -24,7 +33,7 @@ function appliedRecently(job, other, now) {
   if (other.id === job.id || !other.status || other.status === 'todo') return false
   const age = (now - new Date(other.sentAt || other.date)) / 86400000
   if (!(age <= COMPANY_COOLDOWN_DAYS)) return false
-  return textMatchesCompany(other.company, distinctiveCompanyToken(job.company))
+  return sameCompany(other.company, job.company)
 }
 
 // jobs: ALL of the user's jobs (app shape: id, company, status, date, url, sentAt, autoApply).
@@ -33,6 +42,8 @@ export function agentEligibility(job, jobs, now = new Date()) {
   if (job.status !== 'todo') return { ok: false, reason: 'not_todo' }
   if (wentOut(job.autoApply)) return { ok: false, reason: 'already_applied' }
   if (isFreshClaim(job.autoApply, now)) return { ok: false, reason: 'claimed' }
+  // autoApplyRequestedAt (request-apply / the app's "Postuler automatiquement") = the user's explicit go.
+  if (!job.autoApplyRequestedAt && lowMatchReasons(job).length) return { ok: false, reason: 'low_match' }
   if (countSubmittedToday(jobs, now) >= DAILY_APPLY_CAP) return { ok: false, reason: 'daily_cap' }
   if (jobs.some(o => appliedRecently(job, o, now))) return { ok: false, reason: 'company_cooldown' }
   return { ok: true, reason: null }

@@ -60,3 +60,21 @@ Correctif : permettre d'enregistrer un envoi déjà confirmé hors cap, par exem
 - Team.is n'est plus en cooldown à cause de Devoteam ; test de régression présent.
 - Ama peut passer Onepoint en refusée via l'API et enregistrer un envoi confirmé bloqué par le cap, sans renvoi.
 - Aucun changement cassant du contrat `/api/agent` existant : ajouts rétrocompatibles, scopes read/apply inchangés.
+
+## Implémenté (2026-12-17) — contrat pour Ama
+
+Tout est additif ; scopes inchangés.
+
+- **`generate-cv`** : après génération, une passe de vérification compare le CV adapté au CV de base (+ outils du profil et règles CV de l'utilisateur, considérés comme approuvés). Les affirmations sans source sont retirées. La réponse et `job` / `jobs` exposent `cvGenerationWarnings` (aussi dans `cvGeneration.warnings`) :
+  - `removed_claim: <x>` — retirée du CV sauvegardé ;
+  - `unsupported_claim: <x>` — **toujours présente** (le CV nettoyé était inutilisable) → ne pas envoyer ;
+  - `missing_requirement: <x>` — exigence essentielle de la JD sans fait source → `low_match` ;
+  - `verification_failed: <msg>` — vérification impossible → relire avant envoi.
+  Le prompt de génération interdit aussi d'ajouter un domaine absent du CV de base, et la boucle de raffinement ATS ne pousse plus les mots-clés manquants « au plus proche ».
+  Limite : la vérification ne tourne que sur `/api/agent` ; le bouton « Générer » de l'app a seulement le prompt durci.
+- **`low_match`** : `jobs` / `job` exposent `lowMatch: { reasons } | null` (`score: <n>` si score de match < 65, plus les `missing_requirement`), puis `cvAtsScore` séparément (le match vient en premier). Un job `low_match` a `applyEligible: false`, `ineligibleReason: 'low_match'` ; `claim` le refuse (422). La décision explicite d'Alex = `request-apply` (ou « Postuler automatiquement » dans l'app), qui lève le blocage. L'auto-apply de l'app suit la même règle sur le score.
+- **Cooldown** : égalité du token distinctif (`sameCompany`), plus de sous-chaîne. Team.is ≠ Devoteam (test de régression).
+- **`result` + `alreadySent: true`** : `{ jobId, idempotencyKey, status: 'submitted', alreadySent: true, sentAt: 'YYYY-MM-DD', evidence: '<confirmation, ≤ 500>', note? }`. Pas de claim, pas de contrôle cap/cooldown, comptée sur le jour réel d'envoi (jamais sur le cap du jour d'enregistrement). Trace : `autoApply.alreadySent`, `evidence`, `recordedAt`. 409 si déjà enregistrée comme envoyée ; ne fait pas régresser un job déjà au-delà de `todo`.
+- **`mark-status`** (POST, clé apply) : `{ jobId, status: 'rejected' | 'rejected_ats' | 'cancelled', date?: 'YYYY-MM-DD', note? }` → statut + entrée d'historique datée. Idempotent.
+
+Non fait dans le code (données d'Alex, à corriger dans l'app — voir §1.4-1.8) : titre, email `deviloulr`, localisation, dates Datachain, métriques.
