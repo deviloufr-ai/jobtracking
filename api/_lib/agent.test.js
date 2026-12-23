@@ -229,8 +229,9 @@ describe('result', () => {
     expect(store.job_history).toHaveLength(0)
   })
 
-  it('409 without an ama claim; 400 on a bad status', async () => {
-    expect((await post('result', { jobId: JOB_A, idempotencyKey: 'r1', status: 'submitted' })).statusCode).toBe(409)
+  it('no claim: blocked → 409, submitted without confirmation → 400; 400 on a bad status', async () => {
+    expect((await post('result', { jobId: JOB_A, idempotencyKey: 'r1', status: 'blocked' })).statusCode).toBe(409)
+    expect((await post('result', { jobId: JOB_A, idempotencyKey: 'r1', status: 'submitted' })).statusCode).toBe(400)
     expect((await post('result', { jobId: JOB_A, idempotencyKey: 'r1', status: 'sent' })).statusCode).toBe(400)
     expect(jobA().status).toBe('todo')
   })
@@ -246,7 +247,70 @@ describe('result', () => {
     const list = await call('GET', { action: 'jobs' }, READ_KEY)
     expect(countSubmittedToday(list.body.jobs, new Date())).toBe(0)
     expect((await post('result', body)).body).toEqual(r.body) // replay
-    expect((await post('result', { ...body, idempotencyKey: 'r2' })).statusCode).toBe(409) // already sent
+    const again = await post('result', { ...body, idempotencyKey: 'r2', sentAt: daysAgo(0) }) // already sent
+    expect(again.statusCode).toBe(200)
+    expect(jobA().extras.sentAt).toBe(daysAgo(1))
+    expect(store.job_history).toHaveLength(1)
+  })
+
+  it('submitted without claim on a low_match job: sent on its real day, override journaled, idempotent', async () => {
+    jobA().extras.score = 40
+    const body = { jobId: JOB_A, outcome: 'submitted', submittedAt: `${daysAgo(1)}T12:00:00+01:00`, confirmation: 'Page de confirmation vue',
+      override: { type: 'low_match', approvedBy: 'user', note: 'vu avec Alex' } }
+    expect((await post('result', body)).statusCode).toBe(200)
+    expect(jobA()).toMatchObject({ status: 'sent', extras: { score: 40, sentAt: daysAgo(1), applyOverride: { type: 'low_match', reasons: ['score: 40'], note: 'vu avec Alex' } } })
+    const again = await post('result', { ...body, submittedAt: undefined })
+    expect(again.body).toMatchObject({ status: 'sent' })
+    expect(jobA().extras.sentAt).toBe(daysAgo(1)) // not moved to today
+    expect(store.job_history).toHaveLength(1)
+  })
+
+  it('claim on a low_match job: 422 without a user override, claimed and journaled with one', async () => {
+    jobA().extras.score = 40
+    const c = { jobId: JOB_A, idempotencyKey: 'c1' }
+    expect((await post('claim', c)).body.error).toMatchObject({ ineligibleReason: 'low_match', ineligibleDetails: ['score: 40'] })
+    expect((await post('claim', { ...c, override: { type: 'low_match', approvedBy: 'agent' } })).statusCode).toBe(422)
+    expect((await post('claim', { ...c, override: { type: 'daily_cap', approvedBy: 'user' } })).statusCode).toBe(400)
+    const r = await post('claim', { ...c, override: { type: 'low_match', approvedBy: 'user', note: 'ok Alex' } })
+    expect(r.statusCode).toBe(200)
+    expect(r.body).toMatchObject({ score: 40, override: { type: 'low_match', approvedBy: 'user', reasons: ['score: 40'] } })
+    expect(jobA().extras.autoApply.status).toBe('running')
+    expect(store.job_history[0].note).toContain('low_match (score: 40) — ok Alex')
+  })
+
+  it('a low_match override does not lift the company cooldown, but stays on the job', async () => {
+    jobA().extras.score = 40
+    store.jobs.push({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', user_id: USER_A, company: 'Acme', position: 'X', url: 'https://a.co/3', status: 'sent', date: daysAgo(5), updated_at: '2026-12-11T08:00:00+00:00', extras: null })
+    const r = await post('claim', { jobId: JOB_A, idempotencyKey: 'c1', override: { type: 'low_match', approvedBy: 'user' } })
+    expect(r.body.error).toMatchObject({ ineligibleReason: 'company_cooldown', ineligibleDetails: { company: 'Acme' } })
+    expect(jobA().extras.applyOverride.type).toBe('low_match')
+  })
+
+  it('set-status: no eligibility guard, journaled, todo needs a reason, replay writes nothing', async () => {
+    jobA().extras.score = 40
+    expect((await call('POST', { action: 'set-status' }, READ_KEY, { jobId: JOB_A, status: 'sent' })).statusCode).toBe(403)
+    expect((await post('set-status', { jobId: JOB_A, status: 'sent', effectiveAt: '2999-01-01' })).statusCode).toBe(400)
+    const b = { jobId: JOB_A, status: 'sent', effectiveAt: `${daysAgo(1)}T12:00:00+01:00`, reason: 'Envoyée, restée todo (low_match)', source: 'user' }
+    expect((await post('set-status', b)).body).toMatchObject({ status: 'sent', from: 'todo', effectiveAt: daysAgo(1) })
+    expect(jobA()).toMatchObject({ status: 'sent', extras: { sentAt: daysAgo(1), statusLog: [{ from: 'todo', to: 'sent', effectiveAt: daysAgo(1), source: 'user', recordedAt: expect.any(String) }] } })
+    expect(store.job_history[0]).toMatchObject({ date: daysAgo(1), status: 'sent', note: 'Statut corrigé (todo → sent) — Envoyée, restée todo (low_match) (user)' })
+    await post('set-status', b)
+    expect(jobA().extras.statusLog).toHaveLength(1)
+    expect(store.job_history).toHaveLength(1)
+    expect((await post('set-status', { jobId: JOB_A, status: 'todo' })).statusCode).toBe(400)
+    expect((await post('set-status', { jobId: JOB_A, status: 'todo', reason: 'erreur' })).statusCode).toBe(200)
+    expect(jobA()).toMatchObject({ status: 'todo', extras: { autoApply: null, sentAt: null } })
+  })
+
+  it('set-status rejected on a todo job really sent: both facts kept, cooldown from the refusal day', async () => {
+    const r = await post('set-status', { jobId: JOB_A, status: 'rejected', sentAt: daysAgo(100), rejectedAt: daysAgo(3), rejectionReason: 'generic', rejectionNote: 'Nous ne donnons pas suite', source: 'email' })
+    expect(r.statusCode).toBe(200)
+    expect(store.job_history.map(h => [h.date, h.status])).toEqual([[daysAgo(100), 'sent'], [daysAgo(3), 'rejected']])
+    expect(jobA()).toMatchObject({ status: 'rejected', extras: { sentAt: daysAgo(100), rejectedAt: daysAgo(3), rejection: { reason: 'generic', note: 'Nous ne donnons pas suite', source: 'email' } } })
+    // sent 100 days ago, refused 3 days ago: another Acme job is still in cooldown
+    const list = (await call('GET', { action: 'jobs' }, READ_KEY)).body.jobs
+    const other = { id: 'x', company: 'Acme', url: 'https://x', status: 'todo' }
+    expect(agentEligibility(other, [other, ...list], new Date()).reason).toBe('company_cooldown')
   })
 
   it('mark-status records an employer refusal with a dated history entry', async () => {

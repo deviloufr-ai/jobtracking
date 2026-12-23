@@ -31,7 +31,8 @@ export function countSubmittedToday(jobs, now) {
 
 function appliedRecently(job, other, now) {
   if (other.id === job.id || !other.status || other.status === 'todo') return false
-  const age = (now - new Date(other.sentAt || other.date)) / 86400000
+  // A recorded refusal restarts the 90 days from its own date (spec-regles-override §4).
+  const age = (now - new Date(other.rejectedAt || other.sentAt || other.date)) / 86400000
   if (!(age <= COMPANY_COOLDOWN_DAYS)) return false
   return sameCompany(other.company, job.company)
 }
@@ -43,8 +44,10 @@ export function agentEligibility(job, jobs, now = new Date()) {
   if (wentOut(job.autoApply)) return { ok: false, reason: 'already_applied' }
   if (isFreshClaim(job.autoApply, now)) return { ok: false, reason: 'claimed' }
   // autoApplyRequestedAt (request-apply / the app's "Postuler automatiquement") = the user's explicit go.
-  if (!job.autoApplyRequestedAt && lowMatchReasons(job).length) return { ok: false, reason: 'low_match' }
+  // …and applyOverride = the user's approval relayed by the agent (claim `override`), low_match only.
+  if (!job.autoApplyRequestedAt && job.applyOverride?.type !== 'low_match' && lowMatchReasons(job).length) return { ok: false, reason: 'low_match' }
   if (countSubmittedToday(jobs, now) >= DAILY_APPLY_CAP) return { ok: false, reason: 'daily_cap' }
-  if (jobs.some(o => appliedRecently(job, o, now))) return { ok: false, reason: 'company_cooldown' }
+  const recent = jobs.find(o => appliedRecently(job, o, now))
+  if (recent) return { ok: false, reason: 'company_cooldown', blockedBy: { id: recent.id, company: recent.company, status: recent.status } }
   return { ok: true, reason: null }
 }

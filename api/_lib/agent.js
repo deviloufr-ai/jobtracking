@@ -1,7 +1,9 @@
 // Personal-key API for an external agent (spec: spec-api-smartjobtracker-ama.md).
 // Served at /api/agent via a vercel.json rewrite into api/deduplicate.js (api/ is at the
 // Hobby 12-function cap), routed by ?action=. Read actions: any key. Apply actions
-// (claim / result / add-job / request-apply / generate-cv): apply key only.
+// (claim / result / add-job / request-apply / generate-cv / mark-status / set-status): apply key only.
+// Guards (low_match, cooldown, cap) protect BEFORE a send; they never block recording a fact
+// that already happened (spec-regles-override-statuts-2026-12-23).
 //
 // SECURITY: every Supabase call uses the service role, which BYPASSES RLS. All user
 // data goes through db(userId), which adds the user_id filter itself — never query
@@ -21,7 +23,9 @@ import { agentEligibility, lowMatchReasons, parisDay, STALE_MS, DAILY_APPLY_CAP,
 
 const STATUSES = ['todo', 'sent', 'reviewing', 'interview', 'done', 'waiting', 'offer', 'rejected', 'rejected_ats', 'cancelled', 'archived']
 const READ_ACTIONS = ['capabilities', 'jobs', 'job', 'profile']
-const APPLY_ACTIONS = ['claim', 'result', 'add-job', 'request-apply', 'generate-cv', 'mark-status']
+const APPLY_ACTIONS = ['claim', 'result', 'add-job', 'request-apply', 'generate-cv', 'mark-status', 'set-status']
+const SOURCES = ['user', 'agent', 'email']
+const REJECTION_REASONS = ['generic', 'role_filled', 'location', 'domain', 'seniority', 'salary', 'other']
 // mark-status: an employer's answer received after the send (no claim involved).
 const MARK_STATUSES = ['rejected', 'rejected_ats', 'cancelled']
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -83,6 +87,26 @@ const isoZ = (t) => (t ? (/[Zz]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t}Z`) : null)
 const verdictOf = (s) => (typeof s !== 'number' ? null : s >= 80 ? 'strong' : s >= 60 ? 'good' : s >= 40 ? 'partial' : 'weak')
 const wentOut = (a) => a?.status === 'submitted' || a?.afterSubmit === true
 const str = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.length <= max
+const optText = (v, max) => v == null || (typeof v === 'string' && v.length <= max)
+
+// A day (YYYY-MM-DD) or an ISO datetime → its Paris day; absent → today; null = unreadable or future.
+function dayOf(v, now) {
+  if (v == null) return parisDay(now)
+  if (typeof v !== 'string' || isNaN(Date.parse(v))) return null
+  const day = DAY_RE.test(v) ? v : parisDay(v)
+  return day > parisDay(now) ? null : day
+}
+
+// The user's approval to send despite low_match, relayed by the agent. Only that type, and only
+// with approvedBy:"user" — anything else behaves as no override (the agent cannot self-approve).
+function parseOverride(o, now) {
+  if (o == null) return {}
+  if (typeof o !== 'object' || o.type !== 'low_match') return err(400, 'bad_request', 'override.type must be "low_match"')
+  if (!optText(o.note, 500)) return err(400, 'bad_request', 'override.note: string of at most 500 chars')
+  if (o.approvedAt != null && (typeof o.approvedAt !== 'string' || isNaN(Date.parse(o.approvedAt)))) return err(400, 'bad_request', 'override.approvedAt must be an ISO date')
+  if (o.approvedBy !== 'user') return {}
+  return { override: { type: 'low_match', approvedBy: 'user', approvedAt: o.approvedAt ?? now.toISOString(), note: (o.note || '').trim() || undefined, recordedAt: now.toISOString() } }
+}
 
 // Twin of useJobs.js historyEntryKey for a non-Gmail entry (drift-tested in useJobs.test.js):
 // the app upserts its own copy of the entry under this key, so a different key = duplicate row.
@@ -112,6 +136,7 @@ const LIGHT = [
   'location:extras->location', 'salaryMin:extras->salaryMin', 'salaryMax:extras->salaryMax',
   'score:extras->score', 'addedVia:extras->addedVia', 'createdAt:extras->createdAt',
   'autoApply:extras->autoApply', 'autoApplyRequestedAt:extras->autoApplyRequestedAt', 'sentAt:extras->sentAt',
+  'applyOverride:extras->applyOverride', 'rejectedAt:extras->>rejectedAt',
   // savedAt is set on every cvSaved / letterSaved write: presence without the blob.
   'cvSavedAt:extras->cvSaved->>savedAt', 'cvAtsScore:extras->cvSaved->atsScore', 'cvGeneration:extras->cvGeneration', 'letterSavedAt:extras->letterSaved->>savedAt',
 ].join(',')
@@ -136,6 +161,9 @@ function listItem(j, all, now) {
     addedVia: j.addedVia ?? null, createdAt: j.createdAt || isoZ(j.created_at),
     autoApply: j.autoApply ?? null, autoApplyRequestedAt: j.autoApplyRequestedAt ?? null,
     applyEligible: e.ok, ineligibleReason: e.reason,
+    // Why, before the job is proposed: the override is asked upfront, not discovered after.
+    ineligibleDetails: e.reason === 'low_match' ? lowMatchReasons(j) : e.blockedBy ?? null,
+    override: j.applyOverride ?? null, rejectedAt: j.rejectedAt ?? null,
   }
 }
 
@@ -204,6 +232,8 @@ async function jobDetail(u, id, now) {
       cvGeneration: x.cvGeneration ?? null,
       letterSaved: x.letterSaved ?? null,
       compensation: x.compensation ?? null,
+      rejection: x.rejection ?? null,
+      statusLog: x.statusLog ?? [],
       history,
     },
   }
@@ -229,22 +259,33 @@ async function claim(u, b, now) {
   // Replay of this very claim: same answer, no new write.
   if (cur?.status === 'running' && cur.idempotencyKey === b.idempotencyKey) return jobDetail(u, b.jobId, now)
 
-  const e = agentEligibility(job, all, now)
+  const ov = parseOverride(b.override, now)
+  if (ov.error) return ov
+  const reasons = lowMatchReasons(job)
+  // Journaled once with the reasons shown to the user; then valid for this job until it is sent.
+  const fresh = ov.override && reasons.length && !job.applyOverride ? { ...ov.override, reasons } : null
+  const keep = fresh ? { applyOverride: fresh } : {}
+  const e = agentEligibility({ ...job, applyOverride: fresh || job.applyOverride }, all, now)
   if (e.reason === 'claimed') return err(409, 'conflict', 'job already claimed', { claim: cur })
-  if (e.reason === 'company_cooldown') {
-    // Same marker as the app's alreadyAppliedPatches: shows in the app, no status/history change.
-    await writeJob(u, row, now, { extras: { autoApply: { status: 'blocked', reason: 'already_applied', finishedAt: now.toISOString() } } })
+  if (fresh) await writeHistory(u, row.id, { date: parisDay(now), status: row.status, note: `Envoi approuvé malgré low_match (${reasons.join(' ; ')})${fresh.note ? ` — ${fresh.note}` : ''}` })
+  if (!e.ok) {
+    // Cooldown: same marker as the app's alreadyAppliedPatches (shows in the app, no status change).
+    const blocked = e.reason === 'company_cooldown' ? { autoApply: { status: 'blocked', reason: 'already_applied', finishedAt: now.toISOString() } } : {}
+    if (fresh || e.reason === 'company_cooldown') await writeJob(u, row, now, { extras: { ...keep, ...blocked } })
+    return err(422, 'ineligible', `job is not eligible: ${e.reason}`, { ineligibleReason: e.reason, ineligibleDetails: e.reason === 'low_match' ? reasons : e.blockedBy ?? null })
   }
-  if (!e.ok) return err(422, 'ineligible', `job is not eligible: ${e.reason}`, { ineligibleReason: e.reason })
 
   const ok = await writeJob(u, row, now, {
-    extras: { autoApply: { status: 'running', deviceId: DEVICE, agent: DEVICE, startedAt: now.toISOString(), idempotencyKey: b.idempotencyKey } },
+    extras: { ...keep, autoApply: { status: 'running', deviceId: DEVICE, agent: DEVICE, startedAt: now.toISOString(), idempotencyKey: b.idempotencyKey } },
   })
   return ok ? jobDetail(u, b.jobId, now) : CONCURRENT
 }
 
 async function result(u, b, now) {
   if (!UUID_RE.test(b.jobId || '')) return err(400, 'bad_request', 'jobId must be a uuid')
+  // Aliases of the 2026-12-23 spec body. A confirmed send is idempotent on the job itself.
+  b = { ...b, status: b.status ?? b.outcome, evidence: b.evidence ?? b.confirmation, sentAt: b.sentAt ?? b.submittedAt }
+  if (b.idempotencyKey == null && b.status === 'submitted') b.idempotencyKey = `submitted:${b.jobId}`
   if (!str(b.idempotencyKey, 200)) return err(400, 'bad_request', 'idempotencyKey is required')
   if (!RESULT_STATUSES.includes(b.status)) return err(400, 'bad_request', `status must be one of ${RESULT_STATUSES.join(', ')}`)
   if (b.reason != null && !RESULT_REASONS.includes(b.reason)) return err(400, 'bad_request', 'unknown reason')
@@ -260,6 +301,10 @@ async function result(u, b, now) {
   if (cur?.idempotencyKey === b.idempotencyKey && cur.status !== 'running') {
     return { body: { jobId: row.id, status: row.status, autoApply: cur } }
   }
+  // Already recorded as sent: same state back, the original send date is never moved.
+  if (b.status === 'submitted' && (wentOut(cur) || (row.status !== 'todo' && row.extras?.sentAt))) {
+    return { body: { jobId: row.id, status: row.status, autoApply: cur ?? null, sentAt: row.extras?.sentAt ?? null } }
+  }
   if (b.alreadySent) return recordAlreadySent(u, row, b, now)
 
   const went = b.status === 'submitted' || b.afterSubmit === true
@@ -269,6 +314,8 @@ async function result(u, b, now) {
   // over a claim already failed as stale.
   const accepts = (running && (cur.deviceId === DEVICE || stale)) ||
     (went && cur?.status === 'failed' && cur.reason === 'stale')
+  // A confirmed send is a fact: recorded with or without a claim (low_match, cap, cooldown or not).
+  if (!accepts && b.status === 'submitted') return recordAlreadySent(u, row, b, now)
   if (!accepts) return err(409, 'conflict', 'no active claim by ama on this job', { claim: cur ?? null })
 
   const date = parisDay(now)
@@ -298,11 +345,13 @@ async function result(u, b, now) {
 // by hand): recorded on its real send day, so it never counts against today's cap, with an
 // audit trail. No eligibility check — the point is that nobody re-sends it to fix the status.
 async function recordAlreadySent(u, row, b, now) {
-  if (!str(b.evidence, 500)) return err(400, 'bad_request', 'alreadySent needs evidence (confirmation, max 500 chars)')
-  const day = b.sentAt ?? parisDay(now)
-  if (!DAY_RE.test(day) || isNaN(Date.parse(day)) || day > parisDay(now)) return err(400, 'bad_request', 'sentAt: YYYY-MM-DD, not in the future')
+  if (!str(b.evidence, 500)) return err(400, 'bad_request', 'a send without a claim needs its confirmation (evidence / confirmation, max 500 chars)')
+  const day = dayOf(b.sentAt, now)
+  if (!day) return err(400, 'bad_request', 'sentAt / submittedAt: a date, not in the future')
+  const ov = parseOverride(b.override, now)
+  if (ov.error) return ov
+  const override = ov.override && !row.extras?.applyOverride ? { ...ov.override, reasons: lowMatchReasons(row.extras || {}) } : null
   const cur = row.extras?.autoApply
-  if (wentOut(cur)) return err(409, 'conflict', 'this job is already recorded as sent', { claim: cur })
   if (cur?.status === 'running' && cur.deviceId !== DEVICE && now - new Date(cur.startedAt) <= STALE_MS) {
     return err(409, 'conflict', 'another device is applying to this job right now', { claim: cur })
   }
@@ -314,10 +363,10 @@ async function recordAlreadySent(u, row, b, now) {
     // Midday Paris on the send day: countSubmittedToday reads finishedAt's Paris day.
     finishedAt: new Date(`${day}T10:00:00Z`).toISOString(),
   }
-  await writeHistory(u, row.id, { date: day, status: 'sent', note: `Candidature envoyée (enregistrée par Ama)${note ? ` — ${note}` : ''}` })
+  await writeHistory(u, row.id, { date: day, status: 'sent', note: `Candidature envoyée (enregistrée par Ama)${override ? ' — envoi approuvé malgré low_match' : ''}${note ? ` — ${note}` : ''}` })
   // Never regress a job the employer already answered (reviewing, interview…).
   const status = row.status === 'todo' ? 'sent' : row.status
-  const ok = await writeJob(u, row, now, { columns: { status }, extras: { autoApply, sentAt: day } })
+  const ok = await writeJob(u, row, now, { columns: { status }, extras: { autoApply, sentAt: day, ...(override ? { applyOverride: override } : {}) } })
   return ok ? { body: { jobId: row.id, status, autoApply } } : CONCURRENT
 }
 
@@ -335,6 +384,60 @@ async function markStatus(u, b, now) {
   await writeHistory(u, row.id, { date: day, status: b.status, note: `${note} (Ama)` })
   const ok = await writeJob(u, row, now, { columns: { status: b.status } })
   return ok ? { body: { jobId: row.id, status: b.status, date: day } } : CONCURRENT
+}
+
+// Status correction: records a fact (a send, a refusal, the user's decision), so NO eligibility
+// guard applies, and it never triggers a send. Every transition is journaled: a history entry
+// plus extras.statusLog (from, to, effective day, recording time, reason, source).
+async function setStatus(u, b, now) {
+  if (!UUID_RE.test(b.jobId || '')) return err(400, 'bad_request', 'jobId must be a uuid')
+  if (!STATUSES.includes(b.status)) return err(400, 'bad_request', `status must be one of ${STATUSES.join(', ')}`)
+  if (!optText(b.reason, 500) || !optText(b.rejectionNote, 2000)) return err(400, 'bad_request', 'reason: at most 500 chars, rejectionNote: at most 2000')
+  if (b.source != null && !SOURCES.includes(b.source)) return err(400, 'bad_request', `source must be one of ${SOURCES.join(', ')}`)
+  if (b.rejectionReason != null && !REJECTION_REASONS.includes(b.rejectionReason)) return err(400, 'bad_request', `rejectionReason must be one of ${REJECTION_REASONS.join(', ')}`)
+  const rejected = b.status === 'rejected' || b.status === 'rejected_ats'
+  const day = dayOf((rejected && b.rejectedAt) || b.effectiveAt, now)
+  const sentDay = b.sentAt == null ? null : dayOf(b.sentAt, now)
+  if (!day || (b.sentAt != null && !sentDay)) return err(400, 'bad_request', 'effectiveAt / rejectedAt / sentAt: a date, not in the future')
+  const reason = (b.reason || '').trim()
+  // Back to todo makes the job sendable again: only as an explicit correction.
+  if (b.status === 'todo' && !reason) return err(400, 'bad_request', 'status "todo" needs a reason')
+
+  const row = await fetchRow(u, b.jobId)
+  if (!row) return err(404, 'not_found', 'job not found')
+  const x = row.extras && typeof row.extras === 'object' && !Array.isArray(row.extras) ? row.extras : {}
+  const log = Array.isArray(x.statusLog) ? x.statusLog : []
+  const from = row.status
+  const source = b.source || 'agent'
+  const entry = { from, to: b.status, effectiveAt: day, recordedAt: now.toISOString(), reason: reason || undefined, source }
+  const body = { jobId: row.id, status: b.status, from, effectiveAt: day }
+  // Replay: this very correction is the last one recorded.
+  const last = log[log.length - 1]
+  if (from === b.status && last?.to === b.status && last.effectiveAt === day && (last.reason || '') === reason) return { body: { ...body, from: last.from } }
+
+  const extras = { statusLog: [...log.slice(-19), entry] }
+  if (rejected) {
+    // A refusal on a job still todo but really sent keeps both facts, on their own days.
+    const sent = x.sentAt || sentDay
+    if (from === 'todo' && sent) {
+      await writeHistory(u, row.id, { date: sent, status: 'sent', note: 'Candidature envoyée (statut corrigé par Ama)' })
+      extras.sentAt = sent
+    }
+    extras.rejectedAt = day // starts the 90-day company cooldown (agentEligibility)
+    // No rejectionReason sent = none stored: never invent a motive.
+    extras.rejection = { reason: b.rejectionReason ?? null, note: (b.rejectionNote || '').trim() || undefined, source }
+  }
+  if (b.status === 'sent') extras.sentAt = day
+  // null, not {}: same clearing as request-apply (a truthy autoApply reads as "already tried").
+  if (b.status === 'todo') Object.assign(extras, { autoApply: null, sentAt: null })
+
+  const why = (rejected && (b.rejectionNote || '').trim()) || reason
+  await writeHistory(u, row.id, {
+    date: day, status: b.status,
+    note: `Statut corrigé (${from} → ${b.status})${why ? ` — ${why}` : ''}${rejected && b.rejectionReason ? ` [${b.rejectionReason}]` : ''} (${source})`,
+  })
+  const ok = await writeJob(u, row, now, { columns: { status: b.status }, extras })
+  return ok ? { body } : CONCURRENT
 }
 
 async function addJob(u, userId, b, now) {
@@ -589,6 +692,7 @@ export default async function handler(req, res) {
     else if (action === 'add-job') out = await addJob(u, key.user_id, body, now)
     else if (action === 'generate-cv') out = await generateCv(u, key.user_id, body, now)
     else if (action === 'mark-status') out = await markStatus(u, body, now)
+    else if (action === 'set-status') out = await setStatus(u, body, now)
     else out = await requestApply(u, body, now)
     await touch
 

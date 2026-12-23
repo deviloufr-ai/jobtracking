@@ -255,7 +255,13 @@ function**: `vercel.json` rewrites `/api/agent` → `/api/deduplicate?route=agen
 RPCs `agent_key_create` / `agent_key_revoke` / `agent_key_list` (Settings → API → "Accès agent"). The handler
 uses the service role, so **every user query goes through `db(userId)`**, which adds the `user_id` filter.
 Read actions (`capabilities`, `jobs`, `job`, `profile`) take any key; `claim` / `result` / `add-job` /
-`request-apply` / `generate-cv` / `mark-status` need an `apply` key (403 otherwise). `mark-status` records an employer
+`request-apply` / `generate-cv` / `mark-status` / `set-status` need an `apply` key (403 otherwise). **Guards protect before a
+send, never block recording a fact** (`docs/ama/spec-regles-override-statuts-2026-12-23.md`): `claim` takes
+`override:{type:'low_match', approvedBy:'user'}` (that type only; stored as `extras.applyOverride` with the reasons, valid until
+sent; never lifts cooldown/cap); `result` `submitted` without a claim records the send when it carries `evidence`/`confirmation`
+(aliases `outcome`, `submittedAt`; no `idempotencyKey` needed; a job already sent answers 200 unchanged); `set-status` sets any
+status with no eligibility check, journaled in history + `extras.statusLog` (`todo` needs a `reason` and clears `autoApply`/`sentAt`;
+a refusal stores `extras.rejectedAt` + `rejection`, and the 90-day cooldown counts from `rejectedAt`). `mark-status` records an employer
 answer (`rejected`/`rejected_ats`/`cancelled` + dated history); `result` with `alreadySent:true` + `evidence` + `sentAt`
 records a send made without a claim, on its real day (outside today's cap). A job with match score < 65
 (`LOW_MATCH_SCORE`, both twins) or a `missing_requirement` warning is `low_match` (ineligible) until

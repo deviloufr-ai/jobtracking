@@ -623,7 +623,7 @@ ${cv}
 
 Answer in EXACTLY this format, nothing else:
 <<<JSON>>>
-{"unsupported": ["<short label of each unsupported claim, e.g. manufacturing>"], "missingRequirements": ["<each ESSENTIAL must-have of the job description (domain, core skill) that no SOURCE fact covers — not nice-to-haves>"]}
+{"unsupported": ["<short label of each unsupported claim, e.g. manufacturing>"], "missingRequirements": ["<each ESSENTIAL must-have of the job description (domain, core skill) that no SOURCE fact covers. Leave out nice-to-haves, anything the posting calls optional / a plus / not required, and anything a SOURCE fact already proves>"]}
 <<<CV>>>
 <the tailored CV in the same markdown with every unsupported claim removed or rewritten to what SOURCE supports; change nothing else. Write UNCHANGED if "unsupported" is empty>`,
   })

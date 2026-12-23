@@ -14,7 +14,8 @@ export const EXTRA_FIELDS = [
   // enrichedAt gates re-enrichment (isEnriched); sentAt times follow-up reminders.
   // Without syncing them, a remote-wins poll dropped them → needless paid re-enrich
   // and mis-timed reminders, and they never existed at all on a fresh device.
-  'enrichedAt', 'sentAt',
+  // rejectedAt: set by the agent API's set-status; restarts the 90-day company cooldown.
+  'enrichedAt', 'sentAt', 'rejectedAt',
   // salaryFetchedAt gates the auto salary fill (useAutoSalary): once set, that job
   // is never re-researched (found or not), so a synced marker stops other devices
   // from re-paying for the same web search. Mirrors enrichedAt.

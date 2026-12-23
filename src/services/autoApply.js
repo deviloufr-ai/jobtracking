@@ -23,7 +23,7 @@ export function isStaleClaim(autoApply, now) {
 
 function appliedRecently(job, other, now) {
   if (other.id === job.id || !other.status || other.status === 'todo') return false
-  const age = (now - new Date(other.sentAt || other.date)) / 86400000
+  const age = (now - new Date(other.rejectedAt || other.sentAt || other.date)) / 86400000
   if (!(age <= ALREADY_APPLIED_DAYS)) return false
   return sameCompany(other.company, job.company)
 }
